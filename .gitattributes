@@ -1,0 +1,6 @@
+# Keep line endings stable on Windows, macOS and Linux.
+* text=auto
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.py text eol=lf
+*.pine text eol=lf

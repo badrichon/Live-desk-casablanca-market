@@ -1,0 +1,25 @@
+.env
+.gd_cache/
+reports/
+__pycache__/
+*.order.json
+KILL
+.tools/
+.venv/
+*.egg-info/
+.vibe-home/
+TEST-*
+data/bvc/*
+!data/bvc/LISEZMOI.md
+!data/bvc/dividendes.csv
+data/rss/
+data/fondamentaux/
+
+# --- données personnelles et secrets : ne jamais publier ---
+.env.*
+!.env.example
+.claude/settings.local.json
+*.log
+*.pem
+*.key
+credentials*.json

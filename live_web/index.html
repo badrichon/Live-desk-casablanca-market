@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas Desk</title>
+<link rel="stylesheet" href="/static/style.css?v=10">
+<script src="/vendor/plotly.min.js"></script>
+</head>
+<body>
+<canvas id="field"></canvas>
+<div class="app">
+  <header class="top">
+    <div class="brand"><div class="core"></div><div>ATLAS DESK<small>Marché de Casablanca · 4 agents IA</small></div></div>
+    <nav>
+      <a href="#salle" data-page="salle">Salle des marchés</a>
+      <a href="#actualites" data-page="actualites">Actualités Maroc</a>
+      <a href="#radar" data-page="radar">Radar</a>
+      <a href="#preuve" data-page="preuve">Preuve</a>
+      <a href="#controle" data-page="controle">Contrôle humain</a>
+    </nav>
+    <div class="pills">
+      <span class="pill sim">SIMULATION · aucun ordre réel</span>
+      <span class="pill" id="pill-auto">Pilote —</span>
+      <span class="pill" id="pill-budget">IA —</span>
+      <span class="pill" id="pill-kill" hidden>ARRÊT D'URGENCE</span>
+      <span class="pill"><span class="dot" id="conn"></span><b id="clock">--:--:--</b></span>
+    </div>
+  </header>
+  <div class="tape"><div class="tape-in" id="tape"></div></div>
+
+  <main style="min-height:0">
+    <!-- ===================== SALLE DES MARCHÉS ===================== -->
+    <section class="page" id="salle">
+      <div class="col left">
+        <div class="panel">
+          <h3>Organisme · agents <span class="grow"></span><button class="btn ghost" id="btn-replay" title="Rejoue la dernière analyse, sans appel à l'IA">◉ Revoir la dernière réflexion</button></h3>
+          <div class="organism" id="organism"></div>
+          <div class="state-line" id="org-line">en veille</div>
+        </div>
+        <div class="panel">
+          <h3>Flux de conscience <span class="grow"></span></h3>
+          <div class="scroll thoughts" id="thoughts"></div>
+        </div>
+      </div>
+      <div class="col mid">
+        <div class="panel">
+          <div class="chart-head">
+            <div id="chips"></div>
+            <span class="grow" style="flex:1"></span>
+            <span class="chart-meta" id="chart-meta"></span>
+            <button class="btn violet" id="btn-analyze">⟳ Réveiller les agents</button>
+          </div>
+          <div class="chartwrap"><div class="hud" id="hud"></div><div id="chart"></div></div>
+        </div>
+        <div class="panel">
+          <h3>Watchlist <span class="grow"></span><span class="chart-meta">cours de la dernière séance · MAD</span></h3>
+          <div class="cards" id="cards"></div>
+        </div>
+      </div>
+      <div class="col right">
+        <div class="panel">
+          <h3>Ordres en attente · droit de veto</h3>
+          <div id="pending"></div>
+        </div>
+        <div class="panel">
+          <h3>Portefeuille fictif <span class="grow"></span><span class="chart-meta" id="perf"></span></h3>
+          <div class="kpis" id="kpis"></div>
+          <div class="scroll" id="positions"></div>
+        </div>
+        <div class="panel">
+          <h3>Journal en direct</h3>
+          <div class="scroll log" id="log"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ACTUALITÉS ===================== -->
+    <section class="page" id="actualites">
+      <div class="panel">
+        <div class="newsbar">
+          <h3 style="margin:0">Actualités marocaines · en direct</h3>
+          <span class="grow" style="flex:1"></span>
+          <div id="news-chips"></div>
+          <button class="btn ghost" id="btn-news-refresh">↻ Relire les flux</button>
+        </div>
+        <div class="scroll"><div class="wall" id="wall"></div></div>
+      </div>
+      <div class="panel notes">
+        <h3>L'œil humain · <span id="notes-sym">—</span></h3>
+        <p class="chart-meta" style="margin-top:0;line-height:1.6">★ important : l'article est placé en tête de ce que lisent les agents.<br>
+          ✕ bruit : l'article est retiré de leur lecture.<br>Vos notes sont transmises aux 4 agents à la prochaine analyse.</p>
+        <textarea class="note-input" id="note-text" rows="4" placeholder="Votre lecture du marché pour cette valeur…"></textarea>
+        <div style="display:flex;gap:8px;margin:10px 0 14px"><button class="btn" id="btn-note">Transmettre aux agents</button>
+          <button class="btn violet" id="btn-note-analyze">Transmettre et réveiller</button></div>
+        <div class="scroll" id="notes"></div>
+      </div>
+    </section>
+
+    <!-- ===================== RADAR ===================== -->
+    <section class="page" id="radar">
+      <div class="panel" style="flex-direction:row;align-items:center;gap:14px;flex-wrap:wrap">
+        <h3 style="margin:0">Radar · toute la cote au crible, sans IA</h3>
+        <span class="chart-meta" id="radar-meta"></span><span style="flex:1"></span>
+        <span class="chip on" data-rf="all">Toutes</span><span class="chip" data-rf="go">Candidats des règles</span><span class="chip" data-rf="liq">Liquides et confirmées</span>
+        <button class="btn" id="btn-radar">↻ Relancer le radar</button>
+      </div>
+      <div class="panel"><div class="scroll"><div class="radar-grid" id="radar-grid"></div></div></div>
+    </section>
+
+    <!-- ===================== PREUVE ===================== -->
+    <section class="page" id="preuve">
+      <div class="panel" style="grid-column:1 / span 2">
+        <h3>La preuve · agents IA contre règles seules contre MASI <span class="grow"></span>
+          <span class="chart-meta" id="proof-meta"></span><button class="btn ghost" id="btn-proof">↻ Recalculer</button></h3>
+        <div class="verdictbox" id="proof-verdict">Chargement…</div>
+        <div class="engines" id="proof-engines"></div>
+      </div>
+      <div class="panel"><h3>Qui dit non ? · statistiques de blocage</h3><div class="plot" id="plot-blocks"></div></div>
+      <div class="panel"><h3>Calibration et suivi réel dans le futur</h3><div id="proof-forward" class="chart-meta" style="line-height:1.7"></div><div class="plot" id="plot-calib"></div></div>
+    </section>
+
+    <!-- ===================== CONTRÔLE ===================== -->
+    <section class="page" id="controle">
+      <div class="panel">
+        <h3>Commandes</h3>
+        <div class="bigswitch"><div class="switch" id="sw-auto"></div>
+          <div class="t"><b>Pilote automatique</b><span>Les agents surveillent les actualités, s'analysent eux-mêmes et exécutent leurs achats simulés après le délai de veto.</span></div></div>
+        <div class="bigswitch"><div class="switch red" id="sw-kill"></div>
+          <div class="t"><b>Arrêt d'urgence</b><span>Bloque tout nouvel achat et annule les ordres en attente. Les positions restent ouvertes.</span></div></div>
+        <div class="bigswitch"><div class="switch" id="sw-prices"></div>
+          <div class="t"><b>Mise à jour automatique des cours</b><span>Chaque soir avant l'analyse, export officiel de casablanca-bourse.com. Usage personnel et privé uniquement (conditions du site).</span></div></div>
+        <div class="bigswitch"><div class="switch" id="sw-notif"></div>
+          <div class="t"><b>Notifications de l'ordinateur</b><span id="notif-txt">Alerte à chaque achat en attente de veto, exécution et verdict GO.</span></div></div>
+        <div class="field"><div>Délai de veto (secondes)<small>Temps pour annuler un achat avant son exécution simulée</small></div><input type="number" min="0" max="3600" data-k="veto_seconds"></div>
+        <div class="field"><div>Budget d'appels IA par jour<small>4 appels par analyse · modèle : gemini-flash-latest</small></div><input type="number" min="0" max="2000" data-k="max_calls_day"></div>
+        <div class="field"><div>Lecture des actualités (minutes)</div><input type="number" min="5" max="240" data-k="news_minutes"></div>
+        <div class="field"><div>Délai entre deux analyses d'une valeur (heures)<small>Une nouvelle actualité ne relance pas une valeur analysée récemment</small></div><input type="number" min="0" max="72" step="0.5" data-k="cooldown_hours"></div>
+        <div class="field"><div>Analyse complète du soir</div><input type="text" data-k="daily_at"></div>
+        <div style="margin-top:12px"><button class="btn" id="btn-save">Enregistrer les réglages</button></div>
+      </div>
+      <div class="panel">
+        <h3>Budget & file</h3>
+        <div id="budget-box"></div>
+        <h3 style="margin-top:18px">Données</h3>
+        <div id="data-box"></div>
+      </div>
+      <div class="panel">
+        <h3>Journal complet</h3>
+        <div class="scroll log" id="log2"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toasts" id="toasts"></div>
+<script src="/static/field.js?v=10"></script>
+<script src="/static/theatre.js?v=10"></script>
+<script src="/static/app.js?v=10"></script>
+</body>
+</html>

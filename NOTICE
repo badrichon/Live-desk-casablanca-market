@@ -1,0 +1,26 @@
+Atlas Desk is MIT licensed (see LICENSE).
+
+Atlas Desk is a heavily modified derivative of Gemini-TradingAgents (https://github.com/51bodila/Gemini-TradingAgents,
+MIT License); the original copyright notice is kept in LICENSE.
+
+Third-party software used as dependencies (not copied into this repository):
+- google/adk-python (google-adk) - Apache License 2.0 - https://github.com/google/adk-python
+- google-research/timesfm (optional) - Apache License 2.0 - https://github.com/google-research/timesfm
+- FastAPI, Uvicorn, Plotly, pandas, feedparser, pypdf, Playwright, PyTorch, truststore - see their own licenses.
+
+Design ideas inherited from the original project (no code copied): TauricResearch/TradingAgents (Apache-2.0),
+HKUDS/Vibe-Trading (MIT), virattt/ai-hedge-fund (MIT), google/adk-recipes financial-advisor sample (Apache-2.0),
+kweinmeister/agentic-trading (Apache-2.0).
+
+Trading laws (atlasdesk/laws.py): ideas only, no code copied, from
+- voyager67/JaneStreet-Agentic-Skills (Apache-2.0): pre-trade checks, fail closed, frozen limits.
+- EnriqueKhai/JaneStreetETC22 (BSD-3-Clause): one order per symbol and side.
+- RasmusCodes/figgie-bot (MIT): never pay more than the expected value.
+- scaomath/kaggle-jane-street and evgeniavolkova/kagglejanestreet (no license given; ideas only): purged
+  walk-forward with an embargo.
+Quotes from Jane Street's public materials and from Agustin Lebron's The Laws of Trading (Wiley, 2019) are short
+citations for attribution.
+
+Atlas Desk is an independent project. It is not affiliated with or endorsed by Google, the Casablanca Stock Exchange,
+Jane Street, or the authors of the projects above. Market data from the Casablanca Stock Exchange website is for
+personal and private use only under that site's terms; no market data is distributed in this repository.

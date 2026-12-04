@@ -1,0 +1,35 @@
+[project]
+name = "atlasdesk"
+version = "1.0.0"
+description = "Atlas Desk: an autonomous AI research desk for the Casablanca Stock Exchange (MAD, French), paper trading only."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "google-adk==2.15.1",        # google/adk-python, Apache-2.0: the Carbon judge
+    "python-dotenv>=1.0",
+    "pandas>=2.0",               # BVC price tables
+    "openpyxl>=3.1",             # .xlsx exports from casablanca-bourse.com
+    "feedparser>=6.0",           # French Moroccan news (RSS)
+    "truststore>=0.9",           # Windows certificate store for HTTPS
+    "pypdf>=5",                  # official financial press releases (PDF) -> text
+]
+
+[project.optional-dependencies]
+# Google TimesFM 2.5 volatility forecast (PyTorch, several GB). Without it, EWMA volatility is used.
+timesfm = ["timesfm[torch]>=3.0.2"]
+# Live desk (python live_server.py): agents, Moroccan news and human oversight in real time
+live = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "plotly>=5.20"]
+# Automated download of official BVC price exports (personal use, see atlasdesk/prices.py)
+prices = ["playwright>=1.40"]
+
+[project.scripts]
+atlasdesk = "atlasdesk.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["atlasdesk"]
