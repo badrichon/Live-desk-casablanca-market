@@ -128,30 +128,22 @@ def bars(symbol: str, n: int = 260):
 
 @app.get("/api/decision/{symbol}")
 def decision(symbol: str):
+    """Le dossier d'une valeur : verdict, fil de l'idée entre les agents, preuves et seuils de bascule.
+    Lecture des fichiers d'analyse uniquement : aucun appel à Gemini."""
+    from atlasdesk import explain
     symbol = _sym(symbol)
     directory = ROOT / "reports"
-    path = directory / f"{symbol}-latest.run.json"
-    if not path.exists():
-        return {"title": "En attente de la première analyse", "evidence": []}
-    r = json.loads(path.read_text(encoding="utf-8"))
-    judge = r.get("judge") or {}
-    failed = r.get("judge_engine") == "échec" or r.get("route") == "indisponible"
-    facts = (r.get("rules") or {}).get("reasons", []) + [
-        x["detail"] for x in (r.get("laws") or {}).get("results", []) if x["status"] != "pass"]
-    evidence = [{"name": s["stage"], "status": s.get("status"), "text": s.get("output") or "Aucune synthèse disponible."}
-                for s in r.get("stages", [])]
-    if judge:
-        evidence.append({"name": "Carbon", "status": "indisponible" if failed else "terminé",
-                         "text": "Aucun verdict valide." if failed else " · ".join(map(str, judge.get("reasons") or []))})
-    valid = directory / f"{symbol}-valid.run.json"
-    last = json.loads(valid.read_text(encoding="utf-8")) if valid.exists() else {}
-    articles = [{"title": a.get("titre"), "source": a.get("source"), "url": a.get("url")} for a in r.get("news", [])
-                if isinstance(a.get("url"), str) and a["url"].startswith(("https://", "http://"))]
-    return {"articles": articles, "title": "Analyse indisponible" if failed else r.get("final"), "date": r.get("generated"),
-            "session": (r.get("metrics") or {}).get("date"), "evidence": evidence,
-            "reason": "La dernière analyse a échoué." if failed else next(iter(facts or judge.get("reasons") or []), ""),
-            "invalidation": judge.get("invalidation"), "usage": r.get("usage"), "last_valid": last.get("generated"),
-            "last_verdict": last.get("final"), "liquidity": r.get("liquidity"), "submitted": bool(r.get("order"))}
+
+    def load(name):
+        p = directory / name
+        try:
+            return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+        except (OSError, json.JSONDecodeError):
+            return None
+    run = load(f"{symbol}-latest.run.json")
+    out = explain.decision(run, load(f"{symbol}-valid.run.json"), kill=ENGINE.kill_on())
+    out["symbol"], out["name"] = symbol, out.get("name") or bvc.company(symbol)["name"]
+    return out
 
 
 def challenge_rows():
@@ -164,22 +156,35 @@ def challenge_rows():
                 and r.get("final") in ("GO", "GO SMALLER", "NO-GO") and SYMBOL.fullmatch(r["symbol"])]
 
 
+def _challenge_bars(symbol):
+    return bvc.daily_bars(symbol, 5000, adjust=False) if bvc.local_file(symbol) else []
+
+
 @app.get("/api/challenge")
 def challenge(index: int = 0):
+    """Un cas historique coupé à sa date : rien de ce qui suit cette date n'est envoyé avant le vote."""
     rows = challenge_rows()
     if not rows:
         return {"available": False}
     index %= len(rows)
     row = rows[index]
     s, day = row["symbol"], row["as_of"]
-    bars = [b for b in bvc.daily_bars(s, 5000, adjust=False) if b[0] <= day] if bvc.local_file(s) else []
-    return {"available": True, "id": f"{s}_{day}", "index": index, "total": len(rows), "symbol": s, "date": day,
-            "close": float(row["close"]), "trend": bars[-1][4] / bars[-21][4] - 1 if len(bars) >= 21 else None,
-            "volume": bars[-1][5] if bars else None}
+    bars = [b for b in _challenge_bars(s) if b[0] <= day]
+    ctx = data.confirmation(bars) if len(bars) >= 51 else {}
+    closes = [b[4] for b in bars]
+    adv = sum(b[4] * b[5] for b in bars[-20:]) / 20 if len(bars) >= 20 else None
+    return {"available": True, "id": f"{s}_{day}", "index": index, "total": len(rows), "symbol": s,
+            "name": bvc.company(s)["name"], "date": day, "close": float(row["close"]),
+            "trend": closes[-1] / closes[-21] - 1 if len(closes) >= 21 else None,
+            "volume": bars[-1][5] if bars else None, "bars": [[b[0], b[4], b[5]] for b in bars[-60:]],
+            "context": {"above_sma50": bool(ctx.get("confirm_trend")), "rel_volume": ctx.get("rel_volume_5_20"),
+                        "updown": ctx.get("updown_value_20d") if ctx.get("updown_value_20d") != float("inf") else None,
+                        "adv_mad": adv, "sma50": sum(closes[-50:]) / 50 if len(closes) >= 50 else None}}
 
 
 @app.post("/api/challenge/reveal")
 def reveal(body: dict = Body(...)):
+    from atlasdesk import explain
     row = next((r for r in challenge_rows() if f"{r['symbol']}_{r['as_of']}" == body.get("id")), None)
     if row is None:
         raise HTTPException(404, "Cas indisponible")
@@ -190,7 +195,16 @@ def reveal(body: dict = Body(...)):
     key = f"{row['symbol']}-{row['as_of'].replace('-', '')}-replay"
     archive = ROOT / "reports" / "replay" / f"{key}-committee.json"
     debate = json.loads(archive.read_text(encoding="utf-8")) if archive.exists() else {}
+    future = [b for b in _challenge_bars(row["symbol"]) if b[0] > row["as_of"]][:20]
+    committee_buys = row["final"] in ("GO", "GO SMALLER")
+    masi = float(row["masi_fwd_20d"]) if row.get("masi_fwd_20d") not in (None, "") else None
+    pw = row.get("p_win")
     return {"return": change, "verdict": row["final"], "reason": row.get("blocked_by"),
+            "reasons": explain.blocked_by(row.get("blocked_by")), "masi": masi,
+            "committee_p_win": float(pw) if pw not in (None, "") else None,
+            "you_right": (body["choice"] == "acheter") == (change > 0),
+            "committee_right": committee_buys == (change > 0),
+            "future": [[b[0], b[4], b[5]] for b in future],
             "debate": debate.get("argument"), "brier": (p - int(change > 0)) ** 2,
             "memory_risk": row.get("memory_risk") == "1"}
 

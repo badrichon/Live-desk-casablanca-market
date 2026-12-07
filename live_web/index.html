@@ -2,179 +2,271 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d1d">
 <title>Atlas Desk</title>
-<link rel="stylesheet" href="/static/style.css?v=10">
-<script src="/vendor/plotly.min.js"></script>
+<link rel="stylesheet" href="/static/style.css?v=21">
+<script src="/vendor/plotly.min.js" defer></script>
 </head>
 <body>
-<canvas id="field"></canvas>
-<div class="app">
-  <header class="top">
-    <div class="brand"><div class="core"></div><div>ATLAS DESK<small>Marché de Casablanca · 4 agents IA</small></div></div>
-    <nav>
-      <a href="#salle" data-page="salle">Salle des marchés</a>
-      <a href="#actualites" data-page="actualites">Actualités Maroc</a>
-      <a href="#radar" data-page="radar">Radar</a>
-      <a href="#preuve" data-page="preuve">Preuve</a>
-      <a href="#atelier" data-page="atelier">Défi historique</a>
-      <a href="#controle" data-page="controle">Contrôle humain</a>
-    </nav>
-    <div class="pills">
-      <span class="pill sim">SIMULATION · aucun ordre réel</span>
-      <span class="pill" id="pill-auto">Pilote —</span>
-      <span class="pill" id="pill-budget">IA —</span>
-      <span class="pill" id="pill-kill" hidden>ARRÊT D'URGENCE</span>
-      <span class="pill"><span class="dot" id="conn"></span><b id="clock">--:--:--</b></span>
+<canvas id="topo" aria-hidden="true"></canvas>
+<a class="skip" href="#main">Aller au contenu</a>
+
+<header class="bar">
+  <a class="brand" href="#aujourdhui" aria-label="Atlas Desk, accueil">
+    <svg viewBox="0 0 40 40" aria-hidden="true" class="mark">
+      <path d="M3 30 L13 14 L19 22 L25 9 L37 30 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M8 30 C 14 24, 22 26, 32 30" fill="none" stroke="var(--saffron)" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <span class="wordmark">Atlas<b>Desk</b></span>
+  </a>
+  <nav id="nav" aria-label="Sections">
+    <a href="#aujourdhui" data-page="aujourdhui">Aujourd’hui</a>
+    <a href="#dossier" data-page="dossier">Dossier</a>
+    <a href="#marche" data-page="marche">Marché</a>
+    <a href="#defi" data-page="defi">Défi</a>
+    <a href="#preuve" data-page="preuve">Preuve</a>
+    <a href="#pilotage" data-page="pilotage">Pilotage</a>
+  </nav>
+  <div class="status">
+    <span class="sim" title="Aucun ordre réel n'est jamais envoyé">Simulation</span>
+    <span id="fresh" class="fresh" title="Date des derniers cours">Cours —</span>
+    <a id="council" class="council" href="#dossier">Comité au repos</a>
+    <span id="conn" class="conn" role="img" aria-label="Connexion en direct : en attente"></span>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+  <!-- ===================== AUJOURD'HUI ===================== -->
+  <section class="page" id="aujourdhui" aria-labelledby="today-title">
+    <div class="hero">
+      <p class="eyebrow">Bourse de Casablanca · simulation en dirhams</p>
+      <h1 id="today-title">Atlas Desk</h1>
+      <p id="today-sub" class="lede">Chargement des cours…</p>
     </div>
-  </header>
-  <div class="tape"><div class="tape-in" id="tape"></div></div>
+    <div class="today-grid">
+      <section class="card attention" aria-labelledby="att-h">
+        <h2 id="att-h">Mérite ton attention</h2>
+        <ol id="attention" class="attention-list"></ol>
+      </section>
+      <section class="card wallet" aria-labelledby="wal-h">
+        <h2 id="wal-h">Portefeuille fictif</h2>
+        <div id="wallet"></div>
+      </section>
+      <section class="card watch" aria-labelledby="watch-h">
+        <h2 id="watch-h">Watchlist <span class="h-note">verdict · conditions minimales remplies</span></h2>
+        <div id="watch" class="watch-list"></div>
+      </section>
+    </div>
+  </section>
 
-  <main style="min-height:0">
-    <!-- ===================== SALLE DES MARCHÉS ===================== -->
-    <section class="page" id="salle">
-      <div class="col left">
-        <div class="panel">
-          <h3>Organisme · agents <span class="grow"></span><button class="btn ghost" id="btn-replay" title="Rejoue la dernière analyse, sans appel à l'IA">◉ Revoir la dernière réflexion</button></h3>
-          <div class="organism" id="organism"></div>
-          <div class="state-line" id="org-line">en veille</div>
-        </div>
-        <div class="panel">
-          <h3>Décision et preuves</h3><div id="decision-card" class="scroll decision-card" aria-live="polite"></div>
-        </div>
-        <div class="panel">
-          <h3>Étapes en direct <span class="grow"></span></h3>
-          <div class="scroll thoughts" id="thoughts"></div>
-        </div>
-      </div>
-      <div class="col mid">
-        <div class="panel">
-          <div class="chart-head">
-            <div id="chips"></div>
-            <span class="grow" style="flex:1"></span>
-            <span class="chart-meta" id="chart-meta"></span>
-            <button class="btn violet" id="btn-analyze">⟳ Réveiller les agents</button>
+  <!-- ===================== DOSSIER ===================== -->
+  <section class="page" id="dossier" aria-labelledby="statement">
+    <div id="picker" class="picker" role="tablist" aria-label="Valeurs de la watchlist"></div>
+    <div class="dos-grid">
+      <div class="dos-main">
+        <header class="verdict-head">
+          <p class="eyebrow" id="dos-eyebrow">—</p>
+          <div class="verdict-line"><span id="dos-state" class="state">—</span><span id="dos-meta" class="meta"></span></div>
+          <h1 id="statement" class="statement">Chargement du dossier…</h1>
+          <p id="dos-lastvalid" class="lastvalid" hidden></p>
+          <div class="actions">
+            <button class="btn" id="btn-replay" type="button">↻ Rejouer la délibération <small>gratuit</small></button>
+            <button class="btn ghost" id="btn-wake" type="button">Réveiller les agents <small>jusqu’à 4 appels Gemini</small></button>
           </div>
-          <div class="chartwrap"><div class="hud" id="hud"></div><div id="chart"></div></div>
-        </div>
-        <div class="panel">
-          <h3>Watchlist <span class="grow"></span><span class="chart-meta">cours de la dernière séance · MAD</span></h3>
-          <div class="cards" id="cards"></div>
-        </div>
-      </div>
-      <div class="col right">
-        <div class="panel">
-          <h3>Ordres en attente · droit de veto</h3>
-          <div id="pending"></div>
-        </div>
-        <div class="panel">
-          <h3>Portefeuille fictif <span class="grow"></span><span class="chart-meta" id="perf"></span></h3>
-          <div class="kpis" id="kpis"></div>
-          <div class="scroll" id="positions"></div>
-        </div>
-        <div class="panel">
-          <h3>Journal en direct</h3>
-          <div class="scroll log" id="log"></div>
-        </div>
-      </div>
-    </section>
+        </header>
 
-    <!-- ===================== ACTUALITÉS ===================== -->
-    <section class="page" id="actualites">
-      <div class="panel">
-        <div class="newsbar">
-          <h3 style="margin:0">Actualités marocaines · en direct</h3>
-          <span class="grow" style="flex:1"></span>
-          <div id="news-chips"></div>
-          <button class="btn ghost" id="btn-news-refresh">↻ Relire les flux</button>
+        <section class="card fil-card" aria-labelledby="fil-h">
+          <div class="card-h">
+            <h2 id="fil-h">Le fil de l’idée</h2>
+            <p class="h-note">La hauteur du fil est la conviction d’achat. Là où il chute, l’argument décisif.</p>
+          </div>
+          <div id="fil" class="fil" role="group" aria-label="Étapes de la délibération"></div>
+          <div id="fil-detail" class="fil-detail" aria-live="polite"></div>
+        </section>
+
+        <section class="card" aria-labelledby="gates-h">
+          <div class="card-h">
+            <h2 id="gates-h">Ce qui ferait basculer</h2>
+            <p class="h-note" id="gates-note">Conditions minimales d’un achat, mesurées à la séance de l’analyse.</p>
+          </div>
+          <div id="gates" class="gates"></div>
+        </section>
+
+        <section class="card" aria-labelledby="chart-h">
+          <div class="card-h"><h2 id="chart-h">Cours</h2><p class="h-note" id="chart-note"></p></div>
+          <div id="chart" class="chart" role="img" aria-label="Graphique des cours"></div>
+        </section>
+      </div>
+
+      <aside class="dos-side">
+        <section class="card" aria-labelledby="src-h">
+          <h2 id="src-h">Sources lues par les agents</h2>
+          <div id="dos-sources" class="sources"></div>
+        </section>
+        <section class="card" aria-labelledby="eye-h">
+          <h2 id="eye-h">L’œil humain</h2>
+          <p class="h-note">Ta note est transmise aux quatre agents à la prochaine analyse.</p>
+          <label class="sr" for="note-text">Ta lecture du marché</label>
+          <textarea id="note-text" rows="3" placeholder="Ta lecture du marché pour cette valeur…"></textarea>
+          <div class="row-btns"><button class="btn small" id="btn-note" type="button">Transmettre</button></div>
+          <div id="notes" class="notes"></div>
+        </section>
+        <section class="card" aria-labelledby="use-h">
+          <h2 id="use-h">Consommation Gemini</h2>
+          <div id="dos-usage" class="usage"></div>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== MARCHÉ ===================== -->
+  <section class="page" id="marche" aria-labelledby="market-h">
+    <div class="hero slim">
+      <p class="eyebrow">Ce que lisent les agents, et ce que voient les règles</p>
+      <h1 id="market-h">Marché</h1>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Vues du marché">
+      <button role="tab" id="tab-news" aria-controls="panel-news" aria-selected="true" type="button">Actualités marocaines</button>
+      <button role="tab" id="tab-radar" aria-controls="panel-radar" aria-selected="false" type="button" tabindex="-1">Radar de la cote</button>
+    </div>
+    <div id="panel-news" role="tabpanel" aria-labelledby="tab-news">
+      <div class="toolbar">
+        <div id="news-chips" class="chips" aria-label="Filtrer par valeur"></div>
+        <button class="btn ghost small" id="btn-news-refresh" type="button">↻ Relire les flux</button>
+      </div>
+      <p class="h-note">★ important : l’article passe en tête de la lecture des agents. ✕ bruit : il en est retiré.</p>
+      <div id="wall" class="wall"></div>
+    </div>
+    <div id="panel-radar" role="tabpanel" aria-labelledby="tab-radar" hidden>
+      <div class="toolbar">
+        <div class="chips" id="radar-chips">
+          <button class="chip on" data-rf="all" type="button" aria-pressed="true">Toutes</button>
+          <button class="chip" data-rf="go" type="button" aria-pressed="false">Candidats des règles</button>
+          <button class="chip" data-rf="liq" type="button" aria-pressed="false">Liquides et confirmées</button>
         </div>
-        <div class="scroll"><div class="wall" id="wall"></div></div>
+        <span class="h-note" id="radar-meta"></span>
+        <button class="btn ghost small" id="btn-radar" type="button">↻ Relancer le radar <small>sans IA</small></button>
       </div>
-      <div class="panel notes">
-        <h3>L'œil humain · <span id="notes-sym">—</span></h3>
-        <p class="chart-meta" style="margin-top:0;line-height:1.6">★ important : l'article est placé en tête de ce que lisent les agents.<br>
-          ✕ bruit : l'article est retiré de leur lecture.<br>Vos notes sont transmises aux 4 agents à la prochaine analyse.</p>
-        <textarea class="note-input" id="note-text" rows="4" placeholder="Votre lecture du marché pour cette valeur…"></textarea>
-        <div style="display:flex;gap:8px;margin:10px 0 14px"><button class="btn" id="btn-note">Transmettre aux agents</button>
-          <button class="btn violet" id="btn-note-analyze">Transmettre et réveiller</button></div>
-        <div class="scroll" id="notes"></div>
-      </div>
-    </section>
+      <div id="radar-grid" class="radar-grid"></div>
+    </div>
+  </section>
 
-    <!-- ===================== RADAR ===================== -->
-    <section class="page" id="radar">
-      <div class="panel" style="flex-direction:row;align-items:center;gap:14px;flex-wrap:wrap">
-        <h3 style="margin:0">Radar · toute la cote au crible, sans IA</h3>
-        <span class="chart-meta" id="radar-meta"></span><span style="flex:1"></span>
-        <span class="chip on" data-rf="all">Toutes</span><span class="chip" data-rf="go">Candidats des règles</span><span class="chip" data-rf="liq">Liquides et confirmées</span>
-        <button class="btn" id="btn-radar">↻ Relancer le radar</button>
-      </div>
-      <div class="panel"><div class="scroll"><div class="radar-grid" id="radar-grid"></div></div></div>
-    </section>
-
-    <!-- ===================== PREUVE ===================== -->
-    <section class="page" id="preuve">
-      <div class="panel" style="grid-column:1 / span 2">
-        <h3>La preuve · agents IA contre règles seules contre MASI <span class="grow"></span>
-          <span class="chart-meta" id="proof-meta"></span><button class="btn ghost" id="btn-proof">↻ Recalculer</button></h3>
-        <div class="verdictbox" id="proof-verdict">Chargement…</div>
-        <p id="paired" class="chart-meta"></p><div class="engines" id="proof-engines"></div>
-      </div>
-      <div class="panel"><h3>Qui dit non ? · statistiques de blocage</h3><div class="plot" id="plot-blocks"></div></div>
-      <div class="panel"><h3>Calibration et suivi réel dans le futur</h3><div id="proof-forward" class="chart-meta" style="line-height:1.7"></div><div class="plot" id="plot-calib"></div></div>
-    </section>
-
-    <section class="page" id="atelier">
-      <article class="panel challenge-panel">
-        <h2>Toi face au comité</h2>
-        <p>Place-toi à la clôture indiquée. Estime la probabilité d’un rendement positif, dividendes compris, sur les vingt séances suivantes.</p>
-        <div id="challenge-facts" aria-live="polite"></div>
-        <form id="challenge-form">
-          <label>Ta décision simulée <select id="challenge-choice" required><option value="">Choisir…</option><option value="acheter">Acheter</option><option value="attendre">Attendre</option></select></label>
-          <label>Probabilité de hausse <input id="challenge-p" type="number" min="0" max="100" step="1" value="50" required> %</label>
-          <label>Indice décisif <select id="challenge-clue"><option>Tendance récente</option><option>Volume échangé</option><option>Preuves insuffisantes</option></select></label>
-          <button class="btn" type="submit">Verrouiller et révéler</button>
+  <!-- ===================== DÉFI ===================== -->
+  <section class="page" id="defi" aria-labelledby="defi-h">
+    <div class="hero slim">
+      <p class="eyebrow">Défi historique · aucun appel à l’IA</p>
+      <h1 id="defi-h">Toi face au comité</h1>
+      <p class="lede">Une vraie date du passé, coupée à la clôture. Prends position, annonce ta confiance, puis lève le rideau sur ce qu’ont fait le comité et le marché.</p>
+    </div>
+    <div id="defi-score" class="defi-score" aria-live="polite"></div>
+    <div class="defi-grid">
+      <section class="card defi-case" aria-labelledby="case-h">
+        <div class="card-h"><h2 id="case-h">—</h2><p class="h-note" id="case-sub"></p></div>
+        <div id="defi-chart" class="defi-chart" role="img" aria-label="Cours avant la date du défi"></div>
+        <dl id="defi-facts" class="facts"></dl>
+      </section>
+      <section class="card defi-play" aria-labelledby="play-h">
+        <h2 id="play-h" class="sr">Ta réponse</h2>
+        <form id="defi-form" novalidate>
+          <fieldset class="step">
+            <legend><span class="n">1</span> Ta décision simulée</legend>
+            <div class="choice">
+              <input type="radio" name="choice" id="c-buy" value="acheter"><label for="c-buy"><b>Acheter</b><small>le cours montera sur 20 séances</small></label>
+              <input type="radio" name="choice" id="c-wait" value="attendre"><label for="c-wait"><b>Attendre</b><small>pas assez de preuves, ou baisse</small></label>
+            </div>
+          </fieldset>
+          <fieldset class="step">
+            <legend><span class="n">2</span> Ta confiance dans une hausse</legend>
+            <div class="confidence">
+              <input id="defi-p" type="range" min="0" max="100" step="5" value="50" aria-describedby="defi-p-word">
+              <output id="defi-p-out" for="defi-p">50 %</output>
+            </div>
+            <p id="defi-p-word" class="h-note">Pile ou face.</p>
+          </fieldset>
+          <fieldset class="step">
+            <legend><span class="n">3</span> L’indice qui t’a décidé</legend>
+            <div class="chips" id="defi-clues">
+              <input type="radio" name="clue" id="k-trend" value="Tendance récente" checked><label for="k-trend">Tendance</label>
+              <input type="radio" name="clue" id="k-vol" value="Volume échangé"><label for="k-vol">Volume</label>
+              <input type="radio" name="clue" id="k-none" value="Preuves insuffisantes"><label for="k-none">Preuves insuffisantes</label>
+            </div>
+          </fieldset>
+          <button class="btn big" type="submit" id="defi-lock">Verrouiller et lever le rideau</button>
+          <p id="defi-error" class="error" role="alert"></p>
         </form>
-        <div id="challenge-result" aria-live="polite"></div>
-        <button class="btn ghost" id="challenge-next">Cas suivant</button>
-      </article>
-    </section>
-    <!-- ===================== CONTRÔLE ===================== -->
-    <section class="page" id="controle">
-      <div class="panel">
-        <h3>Commandes</h3>
-        <div class="bigswitch"><div class="switch" id="sw-auto"></div>
-          <div class="t"><b>Pilote automatique</b><span>Les agents surveillent les actualités, s'analysent eux-mêmes et exécutent leurs achats simulés après le délai de veto.</span></div></div>
-        <div class="bigswitch"><div class="switch red" id="sw-kill"></div>
-          <div class="t"><b>Arrêt d'urgence</b><span>Bloque tout nouvel achat et annule les ordres en attente. Les positions restent ouvertes.</span></div></div>
-        <div class="bigswitch"><div class="switch" id="sw-prices"></div>
-          <div class="t"><b>Mise à jour automatique des cours</b><span>Chaque soir avant l'analyse, export officiel de casablanca-bourse.com. Usage personnel et privé uniquement (conditions du site).</span></div></div>
-        <div class="bigswitch"><div class="switch" id="sw-notif"></div>
-          <div class="t"><b>Notifications de l'ordinateur</b><span id="notif-txt">Alerte à chaque achat en attente de veto, exécution et verdict GO.</span></div></div>
-        <div class="field"><div>Délai de veto (secondes)<small>Temps pour annuler un achat avant son exécution simulée</small></div><input type="number" min="0" max="3600" data-k="veto_seconds"></div>
-        <div class="field"><div>Budget d'appels IA par jour<small>4 appels par analyse · modèle : gemini-flash-latest</small></div><input type="number" min="0" max="2000" data-k="max_calls_day"></div>
-        <div class="field"><div>Lecture des actualités (minutes)</div><input type="number" min="5" max="240" data-k="news_minutes"></div>
-        <div class="field"><div>Délai entre deux analyses d'une valeur (heures)<small>Une nouvelle actualité ne relance pas une valeur analysée récemment</small></div><input type="number" min="0" max="72" step="0.5" data-k="cooldown_hours"></div>
-        <div class="field"><div>Analyse complète du soir</div><input type="text" data-k="daily_at"></div>
-        <div style="margin-top:12px"><button class="btn" id="btn-save">Enregistrer les réglages</button></div>
-      </div>
-      <div class="panel">
-        <h3>Budget & file</h3>
+        <div id="defi-reveal" class="reveal" hidden></div>
+        <div class="row-btns">
+          <button class="btn ghost small" id="defi-next" type="button">Cas suivant →</button>
+          <button class="btn ghost small" id="defi-random" type="button">Cas au hasard</button>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ===================== PREUVE ===================== -->
+  <section class="page" id="preuve" aria-labelledby="proof-h">
+    <div class="hero slim">
+      <p class="eyebrow">Les agents font-ils mieux qu’une règle simple, ou que le MASI ?</p>
+      <h1 id="proof-h">Preuve</h1>
+      <p class="lede" id="proof-verdict">Chargement…</p>
+      <div class="actions"><span class="h-note" id="proof-meta"></span><button class="btn ghost small" id="btn-proof" type="button">↻ Recalculer <small>sans IA</small></button></div>
+    </div>
+    <p id="paired" class="h-note wide"></p>
+    <div id="proof-engines" class="engines"></div>
+    <div class="proof-grid">
+      <section class="card"><h2>Qui dit non ?</h2><p class="h-note">Part des analyses bloquées ou réduites par chaque règle ou loi.</p><div class="plot" id="plot-blocks"></div></section>
+      <section class="card"><h2>Calibration et suivi réel</h2><p id="proof-forward" class="h-note"></p><div class="plot" id="plot-calib"></div></section>
+    </div>
+  </section>
+
+  <!-- ===================== PILOTAGE ===================== -->
+  <section class="page" id="pilotage" aria-labelledby="pilot-h">
+    <div class="hero slim">
+      <p class="eyebrow">Tu gardes la main</p>
+      <h1 id="pilot-h">Pilotage</h1>
+    </div>
+    <div class="pilot-grid">
+      <section class="card">
+        <h2>Commandes</h2>
+        <div class="switch-row"><button class="switch" id="sw-auto" type="button" role="switch" aria-checked="false" aria-labelledby="sw-auto-l" aria-describedby="sw-auto-d"></button>
+          <div><b id="sw-auto-l">Pilote automatique</b><span id="sw-auto-d">Les agents surveillent les actualités, s’analysent et exécutent leurs achats simulés après le délai de veto.</span></div></div>
+        <div class="switch-row"><button class="switch danger" id="sw-kill" type="button" role="switch" aria-checked="false" aria-labelledby="sw-kill-l" aria-describedby="sw-kill-d"></button>
+          <div><b id="sw-kill-l">Arrêt d’urgence</b><span id="sw-kill-d">Bloque tout nouvel achat et annule les ordres en attente. Les positions restent ouvertes.</span></div></div>
+        <div class="switch-row"><button class="switch" id="sw-prices" type="button" role="switch" aria-checked="false" aria-labelledby="sw-prices-l" aria-describedby="sw-prices-d"></button>
+          <div><b id="sw-prices-l">Cours automatiques</b><span id="sw-prices-d">Chaque soir, export officiel de la Bourse de Casablanca. Usage personnel et privé uniquement.</span></div></div>
+        <div class="switch-row"><button class="switch" id="sw-notif" type="button" role="switch" aria-checked="false" aria-labelledby="sw-notif-l" aria-describedby="notif-txt"></button>
+          <div><b id="sw-notif-l">Notifications de l’ordinateur</b><span id="notif-txt">Alerte à chaque achat en attente de veto, exécution et verdict d’achat.</span></div></div>
+        <form id="settings-form" class="fields">
+          <label>Délai de veto <small>secondes avant l’exécution simulée</small><input type="number" min="0" max="3600" data-k="veto_seconds"></label>
+          <label>Budget Gemini par jour <small>tentatives réseau, échecs compris</small><input type="number" min="0" max="2000" data-k="max_calls_day"></label>
+          <label>Lecture des actualités <small>minutes</small><input type="number" min="5" max="240" data-k="news_minutes"></label>
+          <label>Délai entre deux analyses <small>heures, par valeur</small><input type="number" min="0" max="72" step="0.5" data-k="cooldown_hours"></label>
+          <label>Analyse du soir <small>heure</small><input type="text" data-k="daily_at" inputmode="numeric" pattern="[0-2][0-9]:[0-5][0-9]"></label>
+          <button class="btn" type="submit">Enregistrer les réglages</button>
+        </form>
+      </section>
+      <section class="card">
+        <h2>Budget et file</h2>
         <div id="budget-box"></div>
-        <h3 style="margin-top:18px">Données</h3>
+        <h2 class="mt">Données</h2>
         <div id="data-box"></div>
-      </div>
-      <div class="panel">
-        <h3>Journal complet</h3>
-        <div class="scroll log" id="log2"></div>
-      </div>
-    </section>
-  </main>
-</div>
-<div class="toasts" id="toasts"></div>
-<script src="/static/field.js?v=10"></script>
-<script src="/static/theatre.js?v=10"></script>
-<script src="/static/workshop.js"></script>
-<script src="/static/app.js?v=10"></script>
+      </section>
+      <section class="card">
+        <h2>Journal</h2>
+        <div id="log" class="log" tabindex="0" aria-label="Journal des événements"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<div id="pending-dock" class="pending-dock" aria-live="assertive"></div>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<script src="/static/topo.js?v=21" defer></script>
+<script src="/static/fil.js?v=21" defer></script>
+<script src="/static/app.js?v=21" defer></script>
+<script src="/static/defi.js?v=21" defer></script>
 </body>
 </html>
