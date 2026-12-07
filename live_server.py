@@ -126,6 +126,75 @@ def bars(symbol: str, n: int = 260):
             "notes": human.load()["notes"].get(s, [])}
 
 
+@app.get("/api/decision/{symbol}")
+def decision(symbol: str):
+    symbol = _sym(symbol)
+    directory = ROOT / "reports"
+    path = directory / f"{symbol}-latest.run.json"
+    if not path.exists():
+        return {"title": "En attente de la première analyse", "evidence": []}
+    r = json.loads(path.read_text(encoding="utf-8"))
+    judge = r.get("judge") or {}
+    failed = r.get("judge_engine") == "échec" or r.get("route") == "indisponible"
+    facts = (r.get("rules") or {}).get("reasons", []) + [
+        x["detail"] for x in (r.get("laws") or {}).get("results", []) if x["status"] != "pass"]
+    evidence = [{"name": s["stage"], "status": s.get("status"), "text": s.get("output") or "Aucune synthèse disponible."}
+                for s in r.get("stages", [])]
+    if judge:
+        evidence.append({"name": "Carbon", "status": "indisponible" if failed else "terminé",
+                         "text": "Aucun verdict valide." if failed else " · ".join(map(str, judge.get("reasons") or []))})
+    valid = directory / f"{symbol}-valid.run.json"
+    last = json.loads(valid.read_text(encoding="utf-8")) if valid.exists() else {}
+    articles = [{"title": a.get("titre"), "source": a.get("source"), "url": a.get("url")} for a in r.get("news", [])
+                if isinstance(a.get("url"), str) and a["url"].startswith(("https://", "http://"))]
+    return {"articles": articles, "title": "Analyse indisponible" if failed else r.get("final"), "date": r.get("generated"),
+            "session": (r.get("metrics") or {}).get("date"), "evidence": evidence,
+            "reason": "La dernière analyse a échoué." if failed else next(iter(facts or judge.get("reasons") or []), ""),
+            "invalidation": judge.get("invalidation"), "usage": r.get("usage"), "last_valid": last.get("generated"),
+            "last_verdict": last.get("final"), "liquidity": r.get("liquidity"), "submitted": bool(r.get("order"))}
+
+
+def challenge_rows():
+    import csv
+    path = ROOT / "reports" / "replay_details.csv"
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as f:
+        return [r for r in csv.DictReader(f) if r.get("dry_run") == "0" and r.get("fwd_20d")
+                and r.get("final") in ("GO", "GO SMALLER", "NO-GO") and SYMBOL.fullmatch(r["symbol"])]
+
+
+@app.get("/api/challenge")
+def challenge(index: int = 0):
+    rows = challenge_rows()
+    if not rows:
+        return {"available": False}
+    index %= len(rows)
+    row = rows[index]
+    s, day = row["symbol"], row["as_of"]
+    bars = [b for b in bvc.daily_bars(s, 5000, adjust=False) if b[0] <= day] if bvc.local_file(s) else []
+    return {"available": True, "id": f"{s}_{day}", "index": index, "total": len(rows), "symbol": s, "date": day,
+            "close": float(row["close"]), "trend": bars[-1][4] / bars[-21][4] - 1 if len(bars) >= 21 else None,
+            "volume": bars[-1][5] if bars else None}
+
+
+@app.post("/api/challenge/reveal")
+def reveal(body: dict = Body(...)):
+    row = next((r for r in challenge_rows() if f"{r['symbol']}_{r['as_of']}" == body.get("id")), None)
+    if row is None:
+        raise HTTPException(404, "Cas indisponible")
+    p = body.get("probability")
+    if type(p) not in (int, float) or not 0 <= p <= 1 or body.get("choice") not in ("acheter", "attendre"):
+        raise HTTPException(400, "Vote et probabilité requis")
+    change = float(row["fwd_20d"])
+    key = f"{row['symbol']}-{row['as_of'].replace('-', '')}-replay"
+    archive = ROOT / "reports" / "replay" / f"{key}-committee.json"
+    debate = json.loads(archive.read_text(encoding="utf-8")) if archive.exists() else {}
+    return {"return": change, "verdict": row["final"], "reason": row.get("blocked_by"),
+            "debate": debate.get("argument"), "brier": (p - int(change > 0)) ** 2,
+            "memory_risk": row.get("memory_risk") == "1"}
+
+
 @app.get("/api/events")
 def events(since: int = 0):
     return ENGINE.since(since)
@@ -222,6 +291,21 @@ def proof(refresh: int = 0):
     from atlasdesk import score
     if refresh or not _PROOF["data"] or _t.time() - _PROOF["t"] > 600:
         res = compare.build()
+        from tools.shadow import evaluate
+        res["shadow"] = evaluate(ROOT / "reports")
+        daily = ROOT / "reports" / "logs" / "comparaison.jsonl"
+        forward_cases = {}
+        if daily.exists():
+            for line in daily.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                    forward_cases[(row["date"][:10], row["symbol"])] = row
+                except (KeyError, ValueError):
+                    continue
+        matched = [r for r in forward_cases.values() if r.get("full")]
+        from collections import Counter
+        res["forward_modes"] = {"routes": dict(Counter(r.get("route") for r in forward_cases.values())), "cases": len(forward_cases), "paired": len(matched),
+            "different": sum(r["full"].startswith("GO") != r["adaptive"].startswith("GO") for r in matched)}
         cs = score.resolve_all(ROOT / "reports" / "journal.csv", data.raw_bars)
         h = score.history(cs)
         first = min((c["date"] for c in cs), default=None)

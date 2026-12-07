@@ -81,6 +81,43 @@ def engine_stats(rows, journal):
     }
 
 
+def paired_portfolio(rows):
+    """Simule les limites sur les séances suivant les décisions, y compris frais et spread."""
+    from atlasdesk import data, paper_local
+    if not rows:
+        return None
+    signals = [r for r in rows if r["final"].startswith("GO")]
+    if any(not all(_f(r.get(k)) for k in ("qty", "entry", "stop", "target_2")) for r in signals):
+        return None  # archives anciennes sans taille ni objectif 2
+    book = dict(initial_capital=100_000, cash=100_000, positions={}, orders=[], history=[])
+    if not signals:
+        return {"net": 0.0, "drawdown": 0.0}
+    start, end = min(r["as_of"] for r in rows), max(r["as_of"] for r in rows)
+    sessions = {}
+    for symbol in sorted({r["symbol"] for r in signals}):
+        bars = data.raw_bars(symbol, 5000)
+        if not bars or bars[-1][0] < end:
+            return None
+        for bar in bars:
+            if start <= bar[0] <= end:
+                sessions.setdefault(bar[0], {})[symbol] = [bar]
+    orders = {}
+    for r in signals:
+        orders.setdefault(r["as_of"], []).append(r)
+    peak, dd, eq = 100_000, 0.0, 100_000
+    for day in sorted(sessions.keys() | orders.keys()):
+        today = sessions.get(day, {})
+        paper_local.mark(book, today)
+        eq = paper_local.equity(book, {s: b[0][4] for s, b in today.items()})
+        peak = max(peak, eq)
+        dd = min(dd, eq / peak - 1)
+        for r in orders.get(day, []):
+            paper_local.place_order(book, dict(symbol=r["symbol"], side="buy", qty=_f(r["qty"]),
+                entry=_f(r["entry"]), stop=_f(r["stop"]), target_1=_f(r.get("target_1")),
+                target=_f(r["target_2"])), today=day)
+    return {"net": eq / 100_000 - 1, "drawdown": dd}
+
+
 def build():
     res = {"generated": date.today().isoformat(), "engines": {}}
     all_masi = []
@@ -94,6 +131,22 @@ def build():
                 versions.setdefault(r.get("pipeline") or "?", []).append(r)
             res["agents_by_version"] = {v: {"label": f"Agents · version {v}", **engine_stats(rs, journal)}
                                         for v, rs in versions.items()} if len(versions) > 1 else {}
+    modes = {k: {(r["as_of"], r["symbol"]): r for r in _rows(file)}
+             for k, file in (("agents", "replay_details.csv"), ("adaptatif", "replay_details_adaptatif.csv"),
+                             ("baseline", "replay_details_baseline.csv"))}
+    matched = set.intersection(*(set(rows) for rows in modes.values()))
+    res["paired"] = {"cases": len(matched), "engines": {}}
+    for mode, rows in modes.items():
+        subset = [rows[k] for k in sorted(matched)]
+        res["paired"]["engines"][mode] = {
+            "portfolio": paired_portfolio(subset),
+            "tokens": sum(int(r["tokens"]) for r in subset) if subset and all(r.get("tokens") for r in subset) else None,
+            "seconds": mean(_f(r.get("seconds")) for r in subset),
+            "calls": sum(int(r.get("gemini_calls") or 0) for r in subset),
+            "go": sum(r["final"].startswith("GO") for r in subset),
+            "divergences": sum(r["final"].startswith("GO") != modes["agents"][k]["final"].startswith("GO")
+                               for k, r in zip(sorted(matched), subset)),
+        }
     res["masi_fwd"] = mean(all_masi)
     a, b = res["engines"]["agents"], res["engines"]["baseline"]
     verdict = []

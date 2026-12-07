@@ -21,7 +21,7 @@
     <button class="th-close" title="Réduire (Échap)">✕</button>
     <div class="th-thought"><div class="th-who"></div><div class="th-text"></div></div>
     <div class="th-verdict"><div class="th-v"></div><ul class="th-reasons"></ul></div>
-    <div class="th-stages">${STAGES.map(s => `<div class="th-stage" data-s="${s}"><i></i><span>${s}</span></div>`).join("")}</div>`;
+    <div class="th-stages">${STAGES.map(s => `<button type="button" class="th-stage" data-s="${s}"><i></i><span>${s}</span></button>`).join("")}</div>`;
   const pill = document.createElement("button");
   pill.id = "theatre-pill"; pill.hidden = true;
   document.body.append(root, pill);
@@ -186,6 +186,8 @@
 
   window.THEATRE = {
     open(symbol, name, reason) {
+      S.proofs = {};
+      root.querySelectorAll(".th-stage").forEach(button => { button.disabled = true; });
       Object.assign(S, { active: "Données", done: new Set(), sourcesLit: new Set(), verdict: null, shock: [], symbol });
       $(".th-title").textContent = `${symbol} · ${name || ""}`; $(".th-reason").textContent = reason || "";
       $(".th-verdict").classList.remove("show"); $(".th-reasons").innerHTML = "";
@@ -194,6 +196,10 @@
     },
     step(agent, status, text) {
       if (!S.symbol) return;
+      const stage = AG[agent] ? agent : "Données";
+      const proof = agent + " · " + status + "\n" + (text || "Aucun élément disponible.");
+      S.proofs[stage] = stage === "Données" && S.proofs[stage] ? S.proofs[stage] + "\n\n" + proof : proof;
+      root.querySelector('.th-stage[data-s="' + stage + '"]').disabled = false;
       if (["Python", "Actualités", "Fondamentaux", "Superviseur"].includes(agent)) {
         S.sourcesLit.add(agent); if (agent === "Python") S.sourcesLit.add("MASI");
         S.active = "Neon"; S.done.add("Données");
@@ -204,7 +210,7 @@
       setStages();
     },
     verdict(final, reasons) {
-      S.verdict = final; S.active = null; S.done.add("Carbon"); setStages();
+      S.verdict = final; S.active = null; setStages();
       const c = final === "GO" ? [45, 226, 160] : final === "GO SMALLER" ? [255, 181, 71] : [255, 92, 122];
       for (let k = 0; k < 4; k++) S.shock.push({ r: R * 0.2 - k * 40 * DPR, max: Math.max(W, H), v: (9 + k * 3) * DPR, w: 3 - k * 0.5, c });
       const v = $(".th-v"); v.textContent = final; v.style.color = rgba(c, 1); v.style.textShadow = `0 0 40px ${rgba(c, 0.8)}`;
@@ -215,6 +221,13 @@
     close: minimize,
     get isOpen() { return S.open; },
   };
+  root.querySelectorAll(".th-stage").forEach(button => {
+    button.onclick = () => {
+      clearTimeout(S.hideTimer);
+      const stage = button.dataset.s;
+      if (S.proofs?.[stage]) type(stage, S.proofs[stage]);
+    };
+  });
   $(".th-close").onclick = minimize;
   pill.onclick = show;
   addEventListener("keydown", e => { if (e.key === "Escape" && S.open) minimize(); });

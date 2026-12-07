@@ -20,6 +20,7 @@ Modèles : gemini-flash-latest pour les 4 agents (sauf --keep-models, qui garde 
 """
 import argparse
 import csv
+import json
 import os
 import sys
 import time
@@ -32,7 +33,7 @@ sys.path.insert(0, str(ROOT))
 CALLS_PER_RUN = 4
 FLASH = "gemini-flash-latest"
 DETAIL_COLS = ["as_of", "symbol", "final", "judge", "decision", "p_win", "entry", "stop", "target_1", "close", "fwd_20d",
-               "model_cutoff", "memory_risk", "gemini_calls", "dry_run", "masi_fwd_20d", "blocked_by", "engine", "pipeline"]
+               "model_cutoff", "memory_risk", "gemini_calls", "dry_run", "masi_fwd_20d", "blocked_by", "engine", "pipeline", "tokens", "seconds", "qty", "target_2"]
 
 
 def pipeline_version():
@@ -48,7 +49,7 @@ def blocked_by(r):
     """Règles dures et lois qui ont bloqué ou réduit la décision (pour les statistiques de blocage)."""
     out = []
     rv = r.get("rules") or {}
-    if rv.get("verdict") == "NO-GO":
+    if rv.get("verdict") == "NO-GO" or r.get("route") not in (None, "comité"):
         out += ["règle:" + x.split(" :")[0].split(" (")[0][:40] for x in rv.get("reasons", [])]
     for x in (r.get("laws") or {}).get("results", []):
         if x["status"] != "pass":
@@ -113,7 +114,7 @@ def report(out, details, journal, all_bars, cutoff, used, limit_hit, name="repla
     lines += ["## Score des décisions GO (score.py)", "```", score.report(journal, lambda s: all_bars[s]), "```", ""]
     lines += ["## Rendement réel des 20 séances suivantes, par verdict", "",
               "| Verdict | Analyses | Avec recul de 20 séances | Rendement moyen | Médian | Part > 0 |", "|---|---|---|---|---|---|"]
-    for v in ("GO", "GO SMALLER", "NO-GO"):
+    for v in dict.fromkeys(["GO", "GO SMALLER", "NO-GO", *(d["final"] for d in details)]):
         g = [d for d in details if d["final"] == v]
         f = sorted(float(d["fwd_20d"]) for d in g if d["fwd_20d"] not in ("", None))
         if not g:
@@ -156,7 +157,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="aucun appel Gemini (vérifie le pipeline)")
     ap.add_argument("--reset", action="store_true", help="efface le journal et le détail du rejeu avant de commencer")
     ap.add_argument("--keep-models", action="store_true", help="garde les modèles de .env au lieu de gemini-flash-latest")
-    ap.add_argument("--engine", choices=["agents", "baseline"], default="agents",
+    ap.add_argument("--engine", choices=["agents", "baseline", "adaptatif"], default="agents",
                     help="agents : les 4 agents IA ; baseline : règles seules, sans modèle (gratuit)")
     args = ap.parse_args(argv)
 
@@ -177,9 +178,13 @@ def main(argv=None):
         os.environ.setdefault(k, v)
 
     out = ROOT / "reports"
-    rdir = out / "replay"
+    rdir = out / ("replay_adaptatif" if args.engine == "adaptatif" else "replay")
+    if args.dry_run and args.engine != "baseline":
+        rdir = rdir.with_name(rdir.name + "_dryrun")
     rdir.mkdir(parents=True, exist_ok=True)
     sfx = "_dryrun" if args.dry_run else ""   # un dry-run ne doit jamais compter comme une analyse faite
+    if args.engine == "adaptatif":
+        sfx = "_adaptatif" + sfx
     if args.engine == "baseline":
         sfx, args.dry_run = "_baseline", False
     journal, detail = out / f"journal_replay{sfx}.csv", out / f"replay_details{sfx}.csv"
@@ -216,6 +221,8 @@ def main(argv=None):
             limit_hit = True
             print(f"Limite de {args.max_calls} appels atteinte ({used} utilisés) : arrêt. Relancez pour continuer.")
             break
+        analysis_started = time.monotonic()
+        tokens = 0
         bars = all_bars[s]
         cut = [b for b in bars if b[0] <= d.isoformat()]
         seen = bvc.adjust_tuples(cut, s)      # seuls les dividendes déjà détachés à la date sont appliqués
@@ -226,20 +233,31 @@ def main(argv=None):
                 r["order"]["symbol"] = s
             n = 0
         else:
-            llm = Gemini(dry_run=args.dry_run)
+            llm = Gemini(dry_run=args.dry_run, max_calls=args.max_calls - used)
             try:
-                r = desk.run(llm, s, rdir, capital=100_000, dry_run=args.dry_run, bars=seen, as_of=d, use_news=False, journal=journal)
+                r = desk.run(llm, s, rdir, capital=100_000, dry_run=args.dry_run, bars=seen, as_of=d, use_news=False, journal=journal, adaptive=args.engine == "adaptatif")
             except (Exception, SystemExit) as e:
                 print(f"[{i}/{len(jobs)}] {d} {s} : échec ({str(e)[:120]})")
+                continue
+            if r.get("route") == "budget épuisé":
+                print(f"{d} {s} : comité reporté, budget insuffisant")
+                limit_hit = True
                 continue
             bad = [st["stage"] for st in r["stages"] if str(st["status"]).startswith(("échec", "quota"))]
             if (bad or r["judge_engine"] == "échec") and not args.dry_run:
                 why = next((st.get("stderr", "") for st in r["stages"] if st["stage"] in bad), "") or str((r["judge"] or {}).get("reasons"))
                 print(f"[{i}/{len(jobs)}] {d} {s} : un agent a échoué ({', '.join(bad) or 'Carbon'} : {why[:160]}). "
                       "Arrêt sans rien enregistrer (une panne n'est pas un NO-GO). Relancez plus tard.")
+                used += llm.usage.attempts
                 limit_hit = True
                 break
-            n = real_calls(llm.usage.rows)
+            n = llm.usage.attempts
+            events = llm.usage.events
+            tokens = (sum(e["input"] + e["output"] for e in events)
+                      if all(e["input"] is not None and e["output"] is not None for e in events) else "")
+        if args.engine != "baseline" and not args.dry_run:
+            debate = next((st["output"] for st in r["stages"] if st["stage"].startswith("Argon")), "")
+            (rdir / f"{s}-{d:%Y%m%d}-replay-committee.json").write_text(json.dumps({"argument": debate}, ensure_ascii=False), encoding="utf-8")
         used += n
         laws.journal(journal, r)
         k = len(cut) - 1
@@ -254,7 +272,9 @@ def main(argv=None):
                                "fwd_20d": "" if fwd is None else f"{fwd:.5f}", "model_cutoff": cutoff.isoformat(),
                                "memory_risk": "1" if d < cutoff else "0", "gemini_calls": n, "dry_run": "1" if args.dry_run else "0",
                                "masi_fwd_20d": "" if mfwd is None else f"{mfwd:.5f}", "blocked_by": blocked_by(r),
-                               "engine": args.engine, "pipeline": version})
+                               "engine": args.engine, "pipeline": version, "tokens": tokens,
+                               "seconds": round(time.monotonic() - analysis_started, 2),
+                               "qty": (r.get("order") or {}).get("qty"), "target_2": j.get("target_2")})
         print(f"[{i}/{len(jobs)}] {d} {s} : {r['final']:10s} appels {n} (total {used}) · {time.time() - t0:.0f} s")
 
     details = read_details(detail)

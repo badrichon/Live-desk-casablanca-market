@@ -134,7 +134,7 @@ class Engine:
             if p.exists():
                 try:
                     r = json.loads(p.read_text(encoding="utf-8"))
-                    out[s] = {"final": r.get("final"), "generated": r.get("generated"), "decision": (r.get("judge") or {}).get("decision")}
+                    out[s] = {"final": "INDISPONIBLE" if r.get("judge_engine") == "échec" else r.get("final"), "generated": r.get("generated"), "decision": (r.get("judge") or {}).get("decision")}
                 except json.JSONDecodeError:
                     pass
         return out
@@ -174,7 +174,7 @@ class Engine:
         with self.lock:
             if any(q[0] == s for q in self.queue) or (self.current and self.current["symbol"] == s):
                 return False, f"{s} est déjà en file d'analyse"
-            if self.budget_left() < CALLS_PER_RUN:
+            if self.budget_left() < CALLS_PER_RUN and reason not in ("nouvelle actualité", "analyse du soir"):
                 self.emit("budget", message=f"Budget Gemini du jour épuisé ({self.calls_today()} appels) : analyse de {s} reportée")
                 return False, "budget du jour épuisé"
             self.queue.append((s, reason))
@@ -193,8 +193,9 @@ class Engine:
             import contextlib
             import io
             with contextlib.redirect_stderr(io.StringIO()):
-                r, llm, path, _ = analyze(s, OUT, paper_local.load_book(OUT)["initial_capital"], False, on_step=on_step)
-            n = sum(1 for row in llm.usage.rows if "cached" not in row[0] and "dry-run" not in row[0])
+                r, llm, path, _ = analyze(s, OUT, paper_local.load_book(OUT)["initial_capital"], False, on_step=on_step,
+                    adaptive=reason in ("nouvelle actualité", "analyse du soir"), news_trigger=reason == "nouvelle actualité", max_calls=max(0, self.budget_left()))
+            n = llm.usage.attempts
             with self.lock:
                 d = date.today().isoformat()
                 self.state["calls"][d] = self.calls_today() + n
@@ -202,7 +203,7 @@ class Engine:
                 self._write("state.json", self.state)
                 self.verdicts[s] = {"final": r["final"], "generated": r["generated"], "decision": (r["judge"] or {}).get("decision")}
             self.emit("verdict", symbol=s, final=r["final"], calls=n, report=path.name,
-                      reasons=[str(x) for x in (r["judge"] or {}).get("reasons", [])[:4]],
+                      reasons=[str(x) for x in ((r["judge"] or {}).get("reasons") or r["rules"]["reasons"])[:4]],
                       laws=[f"{x['name']} : {x['detail']}" for x in (r.get("laws") or {}).get("results", []) if x["status"] != "pass"][:5])
             if r.get("order"):
                 self._add_pending(r)
@@ -426,7 +427,7 @@ class Engine:
                 if self.queue and not self.current:
                     s, reason = self.queue.popleft()
             if s:
-                if self.budget_left() < CALLS_PER_RUN:
+                if self.budget_left() < CALLS_PER_RUN and reason not in ("nouvelle actualité", "analyse du soir"):
                     self.emit("budget", message=f"Budget Gemini du jour épuisé : analyse de {s} annulée")
                 else:
                     self._run_analysis(s, reason)

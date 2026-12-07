@@ -6,8 +6,9 @@ atlasdesk MUT :
   puis règles dures Python (risque 1-2 %, achat uniquement, liquidité), lois de trading, et position cible pour la
   simulation locale (--paper). Aucun ordre réel n'est jamais envoyé.
 """
+import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import backtest, brain, bvc, data, laws, news_ma, rules
@@ -89,7 +90,7 @@ def hydrogen(llm, sym, bars, plan, plan_txt, news_txt, dry_run=False):
     try:
         txt = llm.ask("hydrogen", model, "Tu es un analyste quantitatif. Tu réponds en français.",
                       HYDROGEN.format(sym=sym, name=bvc.company(sym)["name"], plan=plan_txt, bt=bt["text"], news=news_txt))
-        return {**stage, "status": "dry-run" if dry_run else "ok", "output": f"{txt}\n\n--- Données brutes ---\n{raw}"}
+        return {**stage, "status": "dry-run" if dry_run else "ok", "evidence": txt + "\n" + bt["text"], "output": f"{txt}\n\n--- Données brutes ---\n{raw}"}
     except Exception as e:
         return {**stage, "status": "ok (sans synthèse)", "output": raw, "stderr": str(e)[:600]}
 
@@ -121,14 +122,33 @@ def argon_debate(llm, sym, plan_txt, pack, dry_run=False):
     stage = {"stage": "Argon (comité)", "model": model, "command": ""}
     try:
         text = llm.ask("committee", model, "Tu animes un comité d'investissement. Tu réponds en français.",
-                       DEBATE.format(sym=sym, name=bvc.company(sym)["name"], context=bvc.MARKET_CONTEXT, plan=plan_txt, pack=pack[:16_000]))
+                       DEBATE.format(sym=sym, name=bvc.company(sym)["name"], context=bvc.MARKET_CONTEXT, plan=plan_txt, pack=pack))
         return {**stage, "status": "dry-run" if dry_run else "ok", "output": text, "stderr": ""}
     except Exception as e:
         return {**stage, "status": "échec", "output": "", "stderr": str(e)[:600]}
 
 
+def classify(m, as_of=None, unchanged=False, news_trigger=False):
+    """Sélection du travail à effectuer, à partir des seules données disponibles à la date."""
+    liquid, liq_txt = rules.liquidity(m)
+    age = ((as_of or date.today()) - date.fromisoformat(m["date"])).days
+    reason, route = "", "comité"
+    if not as_of and Path(rules.mandate()["kill_switch_file"]).exists():
+        reason, route = "Arrêt d’urgence actif", "bloqué"
+    elif age > laws.mandate()["max_data_age_days"] or age < 0:
+        reason, route = f"Cours du {m['date']} · âge {age} jours", "données périmées"
+    elif not liquid:
+        reason, route = liq_txt, "bloqué"
+    elif unchanged:
+        reason, route = "Même dossier que lors de la dernière évaluation.", "inchangé"
+    elif not m.get("market_confirms"):
+        route = "lecture" if news_trigger else "veille"
+        reason = "La tendance et le volume ne confirment pas ensemble."
+    return route, reason, liq_txt
+
+
 def run(llm, sym, out_dir, capital=100_000, dry_run=False, only=None, deep=False, fast=False, on_step=None,
-        bars=None, as_of=None, use_news=True, journal=None, use_fundamentals=True):
+        bars=None, as_of=None, use_news=True, journal=None, use_fundamentals=True, adaptive=False, news_trigger=False):
     """on_step(agent, statut, texte) est appelé après chaque étape (console du tableau de bord).
     Rejeu historique : bars = cours coupés à la date as_of (date), use_news=False, journal = journal du rejeu.
     Les lois de trading et l'historique des décisions sont alors évalués à as_of, sans voir le futur."""
@@ -162,6 +182,34 @@ def run(llm, sym, out_dir, capital=100_000, dry_run=False, only=None, deep=False
         fund_txt = fundamentals.latest(sym, as_of=as_of)   # en rejeu : seulement les communiqués publiés avant as_of
         news_txt = fund_txt + "\n\n" + news_txt
         step("Fondamentaux", "ok", fund_txt.split("\n")[1][:200] if "\n---" in fund_txt else fund_txt[:200])
+    fingerprint = hashlib.sha256(json.dumps([bars, news_txt, rules.mandate(), laws.mandate(), capital],
+                                              default=str, ensure_ascii=False).encode()).hexdigest()
+    generated = f"{as_of.isoformat()} 15:30 UTC" if as_of else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    common = dict(symbol=sym, name=bvc.company(sym)["name"], source=bvc.SOURCE.get(sym, ""), generated=generated,
+                  metrics=m, metrics_txt=mtxt, news=items, fingerprint=fingerprint)
+    previous = Path(out_dir) / f"{sym}-latest.run.json"
+    prior = json.loads(previous.read_text(encoding="utf-8")) if adaptive and not as_of and previous.exists() else {}
+    unchanged = prior.get("fingerprint") == fingerprint and prior.get("route") not in (
+        "indisponible", "bloqué", "données périmées", "budget épuisé")
+    previous_urls = {item.get("url") for item in prior.get("news", [])}
+    new_article = bool(prior) and any(item.get("url") and item["url"] not in previous_urls for item in items)
+    route, reason, liq_txt = classify(m, as_of, unchanged, bool(items) and (news_trigger or new_article))
+    budget = getattr(llm, "max_calls", None)
+    if adaptive and route in ("lecture", "comité") and budget is not None and budget < (1 if route == "lecture" else 4):
+        reason, route = "Budget Gemini insuffisant pour cette analyse.", "budget épuisé"
+    if adaptive and route != "comité":
+        stages = []
+        if route == "lecture":
+            try:
+                brief = llm.ask("lecture", model_for("collector"), "Résume en français les faits datés et leur incertitude. Cite les sources. 80 mots maximum.",
+                                f"{sym} · {news_txt[:3500]}")
+                stages.append(dict(stage="Lecture des actualités", status="ok", model=model_for("collector"), output=brief))
+            except Exception:
+                route, reason = "indisponible", "La lecture Gemini a échoué."
+        step("Radar", route, reason)
+        return {**common, "route": route, "proposed_route": route, "final": route.upper(), "order": None, "calc": {}, "judge": {},
+                "judge_engine": "non sollicité", "liquidity": liq_txt, "stages": stages, "plan_txt": reason,
+                "rules": {"verdict": route, "reasons": [reason]}, "laws": {"results": []}}
     todo = [("hydrogen" if x == "vibe" else x) for x in (only or ["brain", "hydrogen", "committee"])]
     st = []
     # 1. Neon : thèse + plan de test
@@ -178,9 +226,11 @@ def run(llm, sym, out_dir, capital=100_000, dry_run=False, only=None, deep=False
     if "hydrogen" in todo:
         st.append({k: v for k, v in hydro.items() if k != "backtest"})
         step("Hydrogen", hydro["status"], hydro["output"])
-    pack_md = data_pack(sym, mtxt, hydro, out_dir, stamp, ptxt, news_txt)
+    data_pack(sym, mtxt, hydro, out_dir, stamp, ptxt, news_txt)
     # 3. Argon : débat
-    com = argon_debate(llm, sym, ptxt, pack_md, dry_run) if "committee" in todo else None
+    evidence = "\n\n".join((mtxt, hydro.get("backtest", {}).get("text", ""), news_txt,
+                            hydro.get("output", "").partition("\n\n--- Données brutes ---")[0] if hydro["status"] == "ok" else ""))
+    com = argon_debate(llm, sym, ptxt, evidence, dry_run) if "committee" in todo else None
     if com:
         st.append(com)
         step("Argon", com["status"], com["output"] or com.get("stderr", ""))
@@ -227,7 +277,12 @@ def run(llm, sym, out_dir, capital=100_000, dry_run=False, only=None, deep=False
         order = {"symbol": sym, "side": "buy", "qty": round(calc["quantity"], 6), "currency": "MAD",
                  "entry": float(verdict["entry"]), "stop": float(verdict["stop"]), "target_1": verdict["target_1"],
                  "target_2": verdict["target_2"], "target": verdict["target_2"], "verdict": final}
-    return {"plan_txt": ptxt, "symbol": sym, "name": bvc.company(sym)["name"], "source": bvc.SOURCE.get(sym, ""), "liquidity": liq_txt,
+    if not dry_run and order and (len(st) != 3 or any(s["status"] != "ok" for s in st)):
+        engine = "échec"
+        verdict["reasons"] = ["Comité incomplet : aucune position proposée."]
+    if engine == "échec":
+        final, order = "INDISPONIBLE", None
+    return {**common, "route": "indisponible" if engine == "échec" else "comité", "proposed_route": route, "plan_txt": ptxt, "symbol": sym, "name": bvc.company(sym)["name"], "source": bvc.SOURCE.get(sym, ""), "liquidity": liq_txt,
             "generated": f"{as_of.isoformat()} 15:30 UTC" if as_of else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "as_of": as_of.isoformat() if as_of else None, "metrics_txt": mtxt, "metrics": m,
             "news": items, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
@@ -238,12 +293,25 @@ def run(llm, sym, out_dir, capital=100_000, dry_run=False, only=None, deep=False
 def save_run(r, out_dir, dry_run=False):
     """Dernière analyse en JSON (reports/<TICKER>-latest.run.json), lue par le tableau de bord."""
     keep = {k: r.get(k) for k in ("symbol", "name", "source", "generated", "final", "judge", "judge_engine", "calc", "order",
-                                  "rules", "plan_txt", "news", "liquidity", "metrics_txt")}
+                                  "rules", "laws", "route", "proposed_route", "fingerprint", "usage", "plan_txt", "news", "liquidity", "metrics_txt")}
     keep["stages"] = [{k: s.get(k) for k in ("stage", "model", "status", "output", "stderr")} for s in r.get("stages", [])]
     keep["metrics"] = {k: v for k, v in (r.get("metrics") or {}).items() if isinstance(v, (int, float, str))}
     keep["dry_run"] = dry_run
     p = Path(out_dir) / f"{r['symbol']}-latest{'-dryrun' if dry_run else ''}.run.json"   # un dry-run n'écrase pas l'analyse réelle
-    p.write_text(json.dumps(keep, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    serialized = json.dumps(keep, indent=1, ensure_ascii=False, default=str)
+    def write_snapshot(path):
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as tmp:
+            tmp.write(serialized)
+        Path(tmp.name).replace(path)
+    valid = Path(out_dir) / f"{r['symbol']}-valid.run.json"
+    if not dry_run and p.exists() and not valid.exists():
+        prior = json.loads(p.read_text(encoding="utf-8"))
+        if prior.get("judge_engine") not in (None, "échec", "non sollicité") and prior.get("judge", {}).get("decision"):
+            valid.write_text(json.dumps(prior, ensure_ascii=False), encoding="utf-8")
+    if not dry_run and r.get("route") == "comité":
+        write_snapshot(valid)
+    write_snapshot(p)
     return p
 
 

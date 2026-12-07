@@ -240,3 +240,31 @@ nav a.on { color: var(--bg); background: linear-gradient(120deg, var(--teal), va
 .eng .big { font-family: var(--mono); font-size: 24px; margin: 6px 0; }
 .eng .row { display: flex; justify-content: space-between; font-size: 12px; color: #aeb9cf; padding: 3px 0; border-bottom: 1px dashed var(--line); }
 .plot { flex: 1; min-height: 220px; }
+
+.col.left {grid-template-rows:minmax(155px,.95fr) minmax(185px,1fr) minmax(100px,.55fr)}
+.decision-card {line-height:1.55; overflow:auto}
+.decision-card strong, #challenge-facts strong {font-size:1.16rem;color:var(--up)}
+.decision-card pre, .challenge-panel pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+.decision-card details, .challenge-panel details {padding:.45rem 0;border-top:1px solid var(--line)}
+.decision-card summary, .challenge-panel summary {cursor:pointer}
+#atelier {align-content:start;overflow:auto}
+.challenge-panel {width:min(100%,760px);margin:0 auto;overflow:auto}
+.challenge-panel form:not([hidden]) {display:grid;gap:14px;margin:18px 0}
+.challenge-panel label {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.challenge-panel input,.challenge-panel select {padding:8px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+#challenge-result {line-height:1.5;margin:12px 0}
+
+button.th-stage {background:transparent;color:inherit;font:inherit;cursor:pointer}
+button.th-stage:disabled {cursor:default}
+button.th-stage:focus-visible {outline:2px solid var(--teal)}
+@media(max-width:850px) {
+  .top {flex-wrap:wrap;gap:6px;padding:8px 12px}
+  .top nav {max-width:100%;overflow-x:auto}
+  #salle.on,#preuve.on {display:flex;flex-direction:column;overflow:auto}
+  #salle .col {display:flex;flex-direction:column;flex:none}
+  #salle .organism {min-height:180px}
+  #salle .chartwrap {min-height:260px}
+  #salle .decision-card {max-height:320px}
+  #salle .thoughts {max-height:180px}
+  .challenge-panel {max-height:100%}
+}

@@ -2,8 +2,8 @@
 
   Neon     (strategist) thèse et plan de test           -> rapide  : gemini-flash-latest
   Hydrogen (collector)  synthèse backtest + actualités  -> rapide  : gemini-flash-latest
-  Argon    (analyst)    débat haussier / baissier       -> puissant: gemini-pro-latest
-  Carbon   (judge)      décision finale et risque       -> puissant: gemini-pro-latest
+  Argon    (analyst)    débat haussier / baissier       -> rapide  : gemini-flash-latest
+  Carbon   (judge)      décision finale et risque       -> rapide  : gemini-flash-latest
 
 gemini-2.5-pro / gemini-2.5-flash ne sont plus ouverts aux nouveaux comptes (404 constaté le 28/11/2026) : on utilise
 les alias « latest », qui suivent la dernière version pro / flash. Les modèles pro n'ont pas de quota gratuit :
@@ -23,9 +23,9 @@ PRICES = {
 
 ROLES = {
     "collector": "gemini-flash-latest",
-    "analyst": "gemini-pro-latest",
+    "analyst": "gemini-flash-latest",
     "strategist": "gemini-flash-latest",
-    "judge": "gemini-pro-latest",
+    "judge": "gemini-flash-latest",
 }
 
 AGENT = {"strategist": "Neon", "collector": "Hydrogen", "analyst": "Argon", "judge": "Carbon"}

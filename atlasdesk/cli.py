@@ -74,7 +74,7 @@ def watchlist():
     return 0
 
 
-def analyze(symbol, out, capital=100_000, dry_run=False, only=None, on_step=None):
+def analyze(symbol, out, capital=100_000, dry_run=False, only=None, on_step=None, adaptive=False, news_trigger=False, max_calls=None):
     """Analyse complète + fichiers (rapport, dernière analyse, position cible, journal, script Pine).
     Renvoie (résultat, client Gemini, chemin du rapport, chemin du script Pine)."""
     from . import rules
@@ -83,13 +83,14 @@ def analyze(symbol, out, capital=100_000, dry_run=False, only=None, on_step=None
     from .pine import write as write_pine
     out = Path(out)
     out.mkdir(exist_ok=True)
-    llm = Gemini(dry_run=dry_run)
-    r = run(llm, symbol, out, capital, dry_run, only, on_step=on_step)
+    llm = Gemini(dry_run=dry_run, max_calls=max_calls)
+    r = run(llm, symbol, out, capital, dry_run, only, on_step=on_step, adaptive=adaptive, news_trigger=news_trigger)
+    r["usage"] = {"attempts": llm.usage.attempts, "events": llm.usage.events}
     stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-dryrun" if dry_run else "")
     path = out / f"{r['symbol']}-{stamp}.md"
     path.write_text(report_md(r, llm.usage.table()), encoding="utf-8")
     save_run(r, out, dry_run)
-    (out / f"{r['symbol']}-latest.order.json").write_text(json.dumps(
+    (out / f"{r['symbol']}-latest{'-dryrun' if dry_run else ''}.order.json").write_text(json.dumps(
         {"order": r["order"], "final": r["final"], "generated": r["generated"], "dry_run": dry_run,
          "capital": capital, "currency": "MAD", "max_position_pct": rules.mandate()["max_position_pct"]},
         indent=1, ensure_ascii=False), encoding="utf-8")
@@ -116,7 +117,7 @@ def main(argv=None):
         ap.add_argument("--only", help="étapes séparées par des virgules : brain, hydrogen, committee")
         ap.add_argument("--capital", type=float, default=float(os.environ.get("GD_PAPER_CAPITAL", 100_000)), help="capital en MAD")
         ap.add_argument("--deep", action="store_true", help="conservé pour compatibilité (sans effet)")
-        ap.add_argument("--fast", action="store_true", help="conservé pour compatibilité (sans effet)")
+        ap.add_argument("--fast", action="store_true", help="tri adaptatif avant le comité")
         ap.add_argument("--paper", action="store_true", help="ouvrir la position cible validée dans la simulation locale")
         args = ap.parse_args(argv)
         out = Path(args.out)
@@ -124,7 +125,7 @@ def main(argv=None):
         if args.paper:
             from . import data, paper_local
             return paper_local.paper(args.symbol, out, data.raw_bars)
-        r, llm, path, pine_path = analyze(args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None)
+        r, llm, path, pine_path = analyze(args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, adaptive=args.fast)
         print(f"{r.get('name')} ({r['symbol']}) · cours : {r.get('source')}")
         for s in r["stages"]:
             print(f"{s['stage']:34s} {s.get('model', ''):18s} {s['status']}")

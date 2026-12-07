@@ -22,8 +22,9 @@ function route() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.page === page));
   if (page === "actualites") loadNews();
   if (page === "radar") loadRadar();
+  if (page === "atelier") loadChallenge();
   if (page === "preuve") loadProof();
-  if (page === "salle") setTimeout(drawChart, 50);
+  if (page === "salle") { loadDecision(S.symbol); setTimeout(drawChart, 50); }
 }
 addEventListener("hashchange", route);
 
@@ -176,7 +177,7 @@ async function drawChart() {
   S.source = d.source; renderHud();
 }
 function selectSymbol(s) {
-  S.symbol = s; $("#notes-sym").textContent = s;
+  S.symbol = s; loadDecision(s); $("#notes-sym").textContent = s;
   renderCards(S.state?.market || []); renderHud(); drawChart(); loadNotes();
 }
 
@@ -256,8 +257,8 @@ function onEvent(e, live) {
   if (!live) return;
   if (e.kind === "analysis_start") { S.thinking = "Neon"; S.analysing = e.symbol; window.THEATRE?.open(e.symbol, nameOf(e.symbol), e.reason); }
   if (e.kind === "verdict") { S.thinking = null; window.THEATRE?.verdict(e.final, [...(e.reasons || []), ...(e.laws || []).slice(0, 2)]);
-    if (!window.THEATRE?.isOpen) toast(`<b>${e.symbol}</b> → Carbon : <b>${e.final}</b>`, e.final === "NO-GO" ? "info" : "good");
-    if (e.symbol === S.symbol) drawChart(); if (e.final !== "NO-GO") notify(`Verdict ${e.final} sur ${e.symbol}`, (e.reasons || []).join(" · ")); }
+    if (!window.THEATRE?.isOpen) toast(`<b>${e.symbol}</b> · Desk : <b>${e.final}</b>`, e.final === "NO-GO" ? "info" : "good");
+    if (e.symbol === S.symbol) { drawChart(); loadDecision(e.symbol); } if (["GO", "GO SMALLER"].includes(e.final)) notify(`Verdict ${e.final} sur ${e.symbol}`, (e.reasons || []).join(" · ")); }
   if (e.kind === "order_pending") { window.FIELD?.pulse("255,181,71"); toast(`Ordre simulé en attente : <b>achat ${Math.floor(e.order.qty)} ${e.order.symbol}</b>. Veto possible ${e.veto_seconds} s.`, "info");
     notify(`Achat simulé en attente : ${e.order.symbol}`, `${Math.floor(e.order.qty)} titres à ${fmt(e.order.entry)} MAD · veto possible ${e.veto_seconds} s`); }
   if (e.kind === "order_placed") { toast(esc(e.message), "info"); notify("Ordre limite placé (simulation)", e.message); }
@@ -405,6 +406,13 @@ async function loadProof(refresh = 0) {
   $("#proof-meta").textContent = `rejeux au ${d.generated}`;
   $("#proof-verdict").innerHTML = d.verdict.map(esc).join("<br>");
   const P = v => v == null ? "—" : (v >= 0 ? "+" : "") + fmt(v * 100, 2) + " %";
+  const paired = d.paired;
+  $("#paired").textContent = paired?.cases ? paired.cases + " cas communs · " + Object.entries(paired.engines).map(([k,v]) => k + " : " + v.calls + " appels, " + v.divergences + " écarts d’achat · " + fmt(v.tokens, 0) + " tokens · " + fmt(v.seconds) + " s/cas · rendement net " + pct(v.portfolio?.net) + " · baisse maximale " + pct(v.portfolio?.drawdown)).join(" · ") : "Comparaison appariée en attente de rejeux communs aux trois moteurs.";
+  if (d.shadow?.cases) $("#paired").textContent += " Filtre historique : " + (d.shadow.routes["comité"] || 0) +
+    " comités sur " + d.shadow.cases + " cas, " + d.shadow.skipped_buys + " anciens achats écartés. Appels projetés : " +
+    d.shadow.projected_calls + " contre " + d.shadow.reference_calls + " enregistrés.";
+  if (d.forward_modes?.cases) $("#paired").textContent += " Suivi quotidien : " + d.forward_modes.paired + " comparaisons complètes, " +
+    d.forward_modes.different + " écarts d’achat sur " + d.forward_modes.cases + " observations. " + Object.entries(d.forward_modes.routes || {}).map(([route,n]) => route + " : " + n).join(" · ");
   const E = d.engines;
   const card = e => `<div class="eng"><div class="l">${esc(e.label)}</div>
     <div class="big ${(e.go_excess ?? 0) >= 0 ? "up" : "down"}">${P(e.go_excess)}</div>
@@ -462,7 +470,7 @@ setInterval(() => { $("#clock").textContent = new Date().toLocaleTimeString("fr-
 async function replayLast() {
   const evs = await api("/api/events?since=0");
   let start = -1;
-  for (let i = evs.length - 1; i >= 0; i--) if (evs[i].kind === "analysis_start" && evs.slice(i).some(e => e.kind === "verdict" && e.symbol === evs[i].symbol)) { start = i; break; }
+  for (let i = evs.length - 1; i >= 0; i--) if (evs[i].kind === "analysis_start" && evs[i].symbol === S.symbol && evs.slice(i).some(e => e.kind === "verdict" && e.symbol === evs[i].symbol)) { start = i; break; }
   if (start < 0) return toast("Aucune réflexion complète enregistrée pour l'instant", "info");
   const seq = [], sym = evs[start].symbol;
   for (const e of evs.slice(start)) { if (["analysis_start", "agent", "verdict"].includes(e.kind) && e.symbol === sym) seq.push(e); if (e.kind === "verdict" && e.symbol === sym) break; }

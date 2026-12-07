@@ -12,6 +12,24 @@ Une question simple : **une équipe d'agents IA, encadrée par des règles de ri
 de meilleures décisions qu'une règle mécanique simple, ou que l'indice MASI ?** Atlas Desk sert à le mesurer honnêtement,
 sans engager d'argent, avec des décisions écrites, chiffrées et traçables.
 
+## Décision, consommation et défi historique
+
+Dans la Salle des marchés, sélectionnez une valeur pour ouvrir sa décision, la date des cours, la règle déterminante et les preuves des agents.
+Une analyse indisponible conserve le dernier verdict valide lorsqu’il existe. La consultation et le défi historique se déroulent localement.
+Dans le défi, le vote et la probabilité de hausse précèdent la révélation du rendement à vingt séances. Le navigateur conserve la progression.
+
+Le suivi automatique trie les dossiers avant Gemini. Un blocage ou une veille consomment zéro appel. Une lecture d’actualité utilise au maximum une tentative.
+Un dossier confirmé passe devant les quatre agents. Les tentatives supplémentaires en cas d’erreur entrent dans le plafond. La demande manuelle permet une analyse approfondie.
+Les coûts sans tarif connu et les compteurs absents restent indiqués comme inconnus.
+
+- `atlasdesk MUT --fast` applique le tri à la demande.
+- `python tools/shadow.py` applique le filtre aux décisions historiques enregistrées et projette le nombre d’appels conservés.
+- `python tools/replay.py --engine adaptatif --dry-run` vérifie le parcours historique. Les résultats du moteur adaptatif restent dans des journaux séparés.
+- `python tools/daily.py --compare --max-calls 30` collecte aussi des verdicts témoins dans le budget indiqué. Seules les décisions principales alimentent le portefeuille fictif.
+
+La page **Preuve** présente les comparaisons sur les couples date/valeur communs. Les portefeuilles historiques utilisent les frais, le spread et les limites du simulateur.
+Les anciennes archives dépourvues de tailles de position, de débats ou de compteurs affichent les données disponibles.
+
 ## Philosophie
 
 1. **L'IA propose, les règles disposent** : le code peut seulement durcir une décision, jamais l'assouplir.
@@ -96,8 +114,7 @@ Outils : `tools\replay.py` (rejeu historique, `--engine baseline` pour les règl
 - **[Gemini-TradingAgents](https://github.com/51bodila/Gemini-TradingAgents)** (licence MIT), le projet d'origine dont
   Atlas Desk est un dérivé profondément remanié : l'idée des quatre agents (Neon, Hydrogen, Argon, Carbon), les règles
   de risque dures et les lois de trading. Sa licence et sa mention de copyright sont conservées dans `LICENSE`.
-- **Google** : l'API Gemini (les modèles des agents), [google-adk](https://github.com/google/adk-python) (Apache-2.0, le
-  juge Carbon) et [TimesFM](https://github.com/google-research/timesfm) (Apache-2.0, prévision de volatilité).
+- **Google** : l'API Gemini (les modèles des agents), [google-adk](https://github.com/google/adk-python) (Apache-2.0, première intégration du juge Carbon) et [TimesFM](https://github.com/google-research/timesfm) (Apache-2.0, prévision de volatilité).
 - Les projets dont s'inspirait le projet d'origine : [TradingAgents](https://github.com/TauricResearch/TradingAgents)
   (Tauric Research, Apache-2.0), [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) (HKUDS, MIT) et
   [ai-hedge-fund](https://github.com/virattt/ai-hedge-fund) (virattt, MIT).

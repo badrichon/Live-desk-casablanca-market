@@ -54,6 +54,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="aucun appel Gemini")
     ap.add_argument("--max-calls", type=int, default=30, help="plafond d'appels Gemini réels pour la journée")
     ap.add_argument("--no-open", action="store_true", help="ne pas ouvrir de position fictive, seulement mettre à jour")
+    ap.add_argument("--compare", action="store_true", help="comparer aussi au comité complet dans la limite du budget journalier")
     ap.add_argument("--keep-models", action="store_true", help="garder les modèles de .env au lieu de gemini-flash-latest")
     args = ap.parse_args(argv)
 
@@ -118,20 +119,33 @@ def main(argv=None):
     print(f"[3] Analyses ({len(syms)} valeur(s), ~{CALLS_PER_RUN} appels chacune)")
     used, summary = 0, []
     for s in syms:
-        if not args.dry_run and used + CALLS_PER_RUN > args.max_calls:
-            print(f"    plafond de {args.max_calls} appels atteint : {s} et suivantes non analysées")
-            break
         try:
             with contextlib.redirect_stderr(io.StringIO()):   # traces verbeuses de google-adk
-                r, llm, path, _ = analyze(s, out, paper_local.load_book(out)["initial_capital"], args.dry_run)
+                r, llm, path, _ = analyze(s, out, paper_local.load_book(out)["initial_capital"], args.dry_run, adaptive=True, max_calls=args.max_calls - used)
         except (Exception, SystemExit) as e:
             print(f"    {s} : échec ({str(e).splitlines()[0][:160]})")
             continue
-        n = sum(1 for row in llm.usage.rows if "cached" not in row[0] and "dry-run" not in row[0])
+        n = llm.usage.attempts
         used += n
         bad = [f"{x['stage'].split(' ')[0]}={x['status']}" for x in r["stages"] if not str(x["status"]).startswith(("ok", "dry-run"))]
         print(f"    {s} : {r['final']:10s} ({n} appels) {'· ' + ', '.join(bad) if bad else ''} · {path.name}")
         summary.append((s, r))
+        if not args.dry_run:
+            from atlasdesk import baseline
+            reference = r["final"] if r.get("route") == "comité" else None
+            if args.compare and reference is None and args.max_calls - used >= CALLS_PER_RUN:
+                shadow = out / "comparaison"
+                shadow.mkdir(exist_ok=True)
+                probe, meter, _, _ = analyze(s, shadow, paper_local.load_book(out)["initial_capital"],
+                                             max_calls=args.max_calls - used)
+                used += meter.usage.attempts
+                if probe.get("fingerprint") == r.get("fingerprint") and probe.get("route") == "comité":
+                    reference = probe["final"]
+            record = {"date": r["generated"], "symbol": s, "route": r["route"], "adaptive": r["final"],
+                      "full": reference, "baseline": baseline.decide(r["metrics"])["final"],
+                      "calls": n, "events": llm.usage.events}
+            with (logs / "comparaison.jsonl").open("a", encoding="utf-8") as file:
+                file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     print("[4] Portefeuille fictif")
     book = paper_local.load_book(out)

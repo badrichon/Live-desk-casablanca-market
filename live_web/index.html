@@ -17,6 +17,7 @@
       <a href="#actualites" data-page="actualites">Actualités Maroc</a>
       <a href="#radar" data-page="radar">Radar</a>
       <a href="#preuve" data-page="preuve">Preuve</a>
+      <a href="#atelier" data-page="atelier">Défi historique</a>
       <a href="#controle" data-page="controle">Contrôle humain</a>
     </nav>
     <div class="pills">
@@ -39,7 +40,10 @@
           <div class="state-line" id="org-line">en veille</div>
         </div>
         <div class="panel">
-          <h3>Flux de conscience <span class="grow"></span></h3>
+          <h3>Décision et preuves</h3><div id="decision-card" class="scroll decision-card" aria-live="polite"></div>
+        </div>
+        <div class="panel">
+          <h3>Étapes en direct <span class="grow"></span></h3>
           <div class="scroll thoughts" id="thoughts"></div>
         </div>
       </div>
@@ -114,12 +118,27 @@
         <h3>La preuve · agents IA contre règles seules contre MASI <span class="grow"></span>
           <span class="chart-meta" id="proof-meta"></span><button class="btn ghost" id="btn-proof">↻ Recalculer</button></h3>
         <div class="verdictbox" id="proof-verdict">Chargement…</div>
-        <div class="engines" id="proof-engines"></div>
+        <p id="paired" class="chart-meta"></p><div class="engines" id="proof-engines"></div>
       </div>
       <div class="panel"><h3>Qui dit non ? · statistiques de blocage</h3><div class="plot" id="plot-blocks"></div></div>
       <div class="panel"><h3>Calibration et suivi réel dans le futur</h3><div id="proof-forward" class="chart-meta" style="line-height:1.7"></div><div class="plot" id="plot-calib"></div></div>
     </section>
 
+    <section class="page" id="atelier">
+      <article class="panel challenge-panel">
+        <h2>Toi face au comité</h2>
+        <p>Place-toi à la clôture indiquée. Estime la probabilité d’un rendement positif, dividendes compris, sur les vingt séances suivantes.</p>
+        <div id="challenge-facts" aria-live="polite"></div>
+        <form id="challenge-form">
+          <label>Ta décision simulée <select id="challenge-choice" required><option value="">Choisir…</option><option value="acheter">Acheter</option><option value="attendre">Attendre</option></select></label>
+          <label>Probabilité de hausse <input id="challenge-p" type="number" min="0" max="100" step="1" value="50" required> %</label>
+          <label>Indice décisif <select id="challenge-clue"><option>Tendance récente</option><option>Volume échangé</option><option>Preuves insuffisantes</option></select></label>
+          <button class="btn" type="submit">Verrouiller et révéler</button>
+        </form>
+        <div id="challenge-result" aria-live="polite"></div>
+        <button class="btn ghost" id="challenge-next">Cas suivant</button>
+      </article>
+    </section>
     <!-- ===================== CONTRÔLE ===================== -->
     <section class="page" id="controle">
       <div class="panel">
@@ -155,6 +174,7 @@
 <div class="toasts" id="toasts"></div>
 <script src="/static/field.js?v=10"></script>
 <script src="/static/theatre.js?v=10"></script>
+<script src="/static/workshop.js"></script>
 <script src="/static/app.js?v=10"></script>
 </body>
 </html>
