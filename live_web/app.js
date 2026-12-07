@@ -1,484 +1,481 @@
-// Atlas Desk · Live — interface en direct. Données : /api/state (toutes les 4 s) et /api/stream (événements en direct).
+// Atlas Desk · interface en direct. Données : /api/state (toutes les 5 s), /api/stream (événements), /api/decision (dossiers).
+// Simulation uniquement. Seuls « Réveiller les agents » et le pilote automatique peuvent appeler Gemini.
 const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (v, d = 2) => v == null || Number.isNaN(v) ? "—" : Number(v).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
-const pct = v => v == null || Number.isNaN(v) ? "—" : (v >= 0 ? "+" : "") + fmt(v * 100, 2) + " %";
-const api = (u, o = {}) => fetch(u, { headers: { "Content-Type": "application/json", "X-Live-Desk": "1" }, ...o }).then(r => r.json());
+const fmt = (v, d = 2) => v == null || Number.isNaN(+v) ? "—" : Number(v).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = v => v == null || Number.isNaN(+v) ? "—" : (v >= 0 ? "+" : "") + fmt(v * 100, 2) + " %";
+const api = (u, o = {}) => fetch(u, { headers: { "Content-Type": "application/json", "X-Live-Desk": "1" }, ...o }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
 const post = (u, body = {}) => api(u, { method: "POST", body: JSON.stringify(body) });
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const DAYS = d => Math.round((new Date(new Date().toDateString()) - new Date(d + "T00:00:00")) / 864e5);
+const longDate = d => d ? new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }) : "—";
+const shortDate = d => d ? new Date(d.slice(0, 10) + "T12:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "—";
+const ago = n => n <= 0 ? "aujourd’hui" : n === 1 ? "hier" : `il y a ${n} jours`;
+const MAX_AGE = 4;   // laws.mandate()["max_data_age_days"] : au-delà, la loi « données » bloque tout achat
 
-const AGENTS = {
-  Neon: { color: "#e05cff", rgb: "224,92,255", role: "thèse" },
-  Hydrogen: { color: "#33d1ff", rgb: "51,209,255", role: "backtest" },
-  Argon: { color: "#ffb547", rgb: "255,181,71", role: "débat" },
-  Carbon: { color: "#f4f06a", rgb: "244,240,106", role: "décision" },
-};
-const NEXT = { Python: "Neon", "Actualités": "Neon", Superviseur: "Neon", Fondamentaux: "Neon", Neon: "Hydrogen", Hydrogen: "Argon", Argon: "Carbon" };
-const S = { state: null, symbol: "MUT", newsFilter: "", thinking: null, analysing: null, fresh: new Set(), lastId: 0 };
+const S = { state: null, symbol: localStorage.getItem("atlas.symbol") || "MUT", decisions: {}, newsFilter: "", fresh: new Set(), lastId: 0, page: "aujourdhui" };
+window.S = S;
 
 /* ------------------------------------------------------------------ navigation */
+const PAGES = ["aujourdhui", "dossier", "marche", "defi", "preuve", "pilotage"];
+const LEGACY = { salle: "aujourdhui", actualites: "marche", radar: "marche/radar", atelier: "defi", controle: "pilotage" };
 function route() {
-  const page = (location.hash || "#salle").slice(1);
-  document.querySelectorAll(".page").forEach(p => p.classList.toggle("on", p.id === page));
-  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.page === page));
-  if (page === "actualites") loadNews();
-  if (page === "radar") loadRadar();
-  if (page === "atelier") loadChallenge();
+  let [page, arg] = (location.hash || "#aujourdhui").slice(1).split("/");
+  if (LEGACY[page]) { location.replace("#" + LEGACY[page]); return; }
+  if (!PAGES.includes(page)) page = "aujourdhui";
+  const changed = S.page !== page; S.page = page;
+  $$(".page").forEach(p => p.classList.toggle("on", p.id === page));
+  $$("#nav a").forEach(a => a.dataset.page === page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  if (page === "dossier") { if (arg && /^[A-Z0-9]{1,8}$/.test(arg)) setSymbol(arg, false); openDossier(); }
+  if (page === "marche") showMarketTab(arg === "radar" ? "radar" : "news");
+  if (page === "defi") window.DEFI?.open();
   if (page === "preuve") loadProof();
-  if (page === "salle") { loadDecision(S.symbol); setTimeout(drawChart, 50); }
+  if (page === "aujourdhui") renderToday();
+  if (page === "pilotage" && S.state) renderPilot(S.state);
+  if (changed) { scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" }); document.title = `Atlas Desk · ${$(`#nav a[data-page="${page}"]`)?.textContent || ""}`; }
 }
 addEventListener("hashchange", route);
+function setSymbol(s, push = true) {
+  S.symbol = s; localStorage.setItem("atlas.symbol", s);
+  if (push && S.page === "dossier") history.replaceState(null, "", "#dossier/" + s);
+}
 
-/* ------------------------------------------------------------------ notifications */
-function toast(msg, kind = "info") {
+/* ------------------------------------------------------------------ toasts */
+function toast(msg, kind = "info", link) {
   const t = document.createElement("div");
-  t.className = `toast ${kind}`; t.innerHTML = msg; $("#toasts").appendChild(t);
-  setTimeout(() => t.remove(), 6500);
-}
-
-/* ------------------------------------------------------------------ organisme des agents */
-const ORG = { blobs: {}, t0: performance.now() };
-function buildOrganism() {
-  const box = $("#organism"); const w = box.clientWidth || 300, h = box.clientHeight || 230;
-  const cx = w / 2, cy = h / 2 - 8, R = Math.min(w, h) * 0.32;
-  const names = Object.keys(AGENTS);
-  let svg = `<svg viewBox="0 0 ${w} ${h}"><defs>`;
-  for (const n of names) svg += `<radialGradient id="g-${n}"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".35" stop-color="${AGENTS[n].color}" stop-opacity=".9"/><stop offset="1" stop-color="${AGENTS[n].color}" stop-opacity="0"/></radialGradient>`;
-  svg += `<radialGradient id="g-core"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#2de2c5"/><stop offset="1" stop-color="#9b7bff" stop-opacity="0"/></radialGradient></defs>`;
-  names.forEach((n, i) => {
-    const a = -Math.PI / 2 + i * Math.PI / 2, x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R;
-    ORG.blobs[n] = { x, y, cx, cy, i };
-    svg += `<path id="tendril-${n}" fill="none" stroke="${AGENTS[n].color}" stroke-opacity=".25" stroke-width="1.5"/>`;
-    svg += `<path id="blob-${n}" fill="url(#g-${n})"/>`;
-  });
-  svg += `<path id="core" fill="url(#g-core)"/></svg>`;
-  box.innerHTML = svg + names.map(n => {
-    const b = ORG.blobs[n];
-    const lx = b.x, ly = b.y + 22;   // étiquette sous chaque forme (les formes sont assez espacées)
-    return `<div class="agent-label" id="lab-${n}" style="left:${lx}px;top:${ly}px;color:${AGENTS[n].color}"><b>${n}</b>${AGENTS[n].role}</div>`;
-  }).join("");
-}
-function blobPath(x, y, r, t, seed, amp) {
-  let d = "";
-  for (let k = 0; k <= 48; k++) {
-    const a = (k / 48) * Math.PI * 2;
-    const rr = r * (1 + amp * (Math.sin(a * 3 + t * 1.7 + seed) * 0.5 + Math.sin(a * 5 - t * 1.1 + seed * 2) * 0.3 + Math.sin(a * 2 + t * 0.6) * 0.2));
-    d += (k ? "L" : "M") + (x + Math.cos(a) * rr).toFixed(1) + " " + (y + Math.sin(a) * rr).toFixed(1);
-  }
-  return d + "Z";
-}
-function animateOrganism(now) {
-  const t = (now - ORG.t0) / 1000;
-  for (const [n, b] of Object.entries(ORG.blobs)) {
-    const active = S.thinking === n;
-    const r = active ? 30 + Math.sin(t * 6) * 3 : 19;
-    const el = document.getElementById("blob-" + n);
-    if (!el) continue;
-    el.setAttribute("d", blobPath(b.x, b.y, r, t * (active ? 2.2 : 0.8), b.i * 1.7, active ? 0.22 : 0.12));
-    el.style.opacity = S.analysing ? (active ? 1 : 0.45) : 0.75;
-    const mx = (b.x + b.cx) / 2 + Math.sin(t * 1.3 + b.i) * 18, my = (b.y + b.cy) / 2 + Math.cos(t * 1.1 + b.i) * 18;
-    const td = document.getElementById("tendril-" + n);
-    td.setAttribute("d", `M${b.x} ${b.y} Q${mx} ${my} ${b.cx} ${b.cy}`);
-    td.setAttribute("stroke-opacity", active ? 0.85 : 0.18);
-    td.setAttribute("stroke-width", active ? 2.6 : 1.2);
-    document.getElementById("lab-" + n)?.classList.toggle("speaking", active);
-  }
-  const core = document.getElementById("core");
-  if (core) { const b = Object.values(ORG.blobs)[0]; core.setAttribute("d", blobPath(b.cx, b.cy, S.analysing ? 24 : 17, t * 1.4, 9, S.analysing ? 0.25 : 0.12)); }
-  requestAnimationFrame(animateOrganism);
+  t.className = `toast ${kind}`; t.innerHTML = esc(msg) + (link ? ` <a href="${link[1]}">${esc(link[0])}</a>` : "");
+  $("#toasts").appendChild(t); setTimeout(() => t.remove(), 7000);
 }
 
 /* ------------------------------------------------------------------ état général */
 async function refresh() {
   try { S.state = await api("/api/state"); S.fetchedAt = Date.now(); } catch { return; }
   const st = S.state;
-  $("#pill-auto").innerHTML = `Pilote <b class="${st.settings.autopilot ? "up" : "down"}">${st.settings.autopilot ? "actif" : "coupé"}</b>`;
-  $("#pill-budget").innerHTML = `IA <b>${st.calls_today}</b>/${st.settings.max_calls_day} appels`;
-  $("#pill-kill").hidden = !st.kill; $("#pill-kill").className = "pill kill";
-  S.analysing = st.current?.symbol || null;
-  if (!S.analysing) S.thinking = null;
-  $("#org-line").textContent = S.analysing ? `analyse de ${S.analysing} · ${st.current.reason}` : (st.queue.length ? `file : ${st.queue.join(", ")}` : "en veille · à l'écoute des actualités");
-  window.FIELD && (window.FIELD.energy = S.analysing ? 0.85 : st.pending.length ? 0.5 : 0.15);
-  renderTape(st.market); renderCards(st.market); renderPending(st.pending); renderPortfolio(st.portfolio); renderControl(st);
-  renderHud();
+  const dates = st.market.filter(m => m.date).map(m => m.date).sort();
+  S.session = dates[dates.length - 1] || null;
+  const age = S.session ? DAYS(S.session) : null;
+  const fresh = $("#fresh");
+  fresh.className = "fresh " + (age == null ? "" : age <= 1 ? "ok" : age <= MAX_AGE ? "old" : "stale");
+  fresh.textContent = S.session ? `Cours du ${shortDate(S.session)}` : "Cours —";
+  fresh.title = S.session ? `Dernière séance : ${longDate(S.session)} (${ago(age)})` + (age > MAX_AGE ? ". Achats bloqués : cours trop anciens." : "") : "";
+  const cur = st.current;
+  const council = $("#council");
+  council.classList.toggle("busy", !!cur);
+  council.textContent = cur ? `Le comité examine ${cur.symbol}` : st.queue.length ? `File : ${st.queue.join(", ")}` : "Comité au repos";
+  council.href = cur ? `#dossier/${cur.symbol}` : "#dossier";
+  if (window.TOPO) TOPO.energy = cur ? 0.9 : st.pending.length ? 0.35 : 0;
+  renderPending(st.pending);
+  if (S.page === "aujourdhui") renderToday();
+  if (S.page === "pilotage") renderPilot(st);
+  if (S.page === "dossier") renderPicker();
+  if (!S.newsChips) renderNewsChips();
 }
 
+async function loadDecisions() {
+  const syms = (S.state?.market || []).map(m => m.symbol);
+  await Promise.all(syms.map(async s => { try { S.decisions[s] = await api(`/api/decision/${s}`); } catch { /* dossier absent */ } }));
+}
+
+/* ------------------------------------------------------------------ aujourd'hui */
 function spark(arr, up) {
   if (!arr?.length) return "";
-  const mn = Math.min(...arr), mx = Math.max(...arr), w = 70, h = 20;
-  const pts = arr.map((v, i) => `${(i / (arr.length - 1)) * w},${h - ((v - mn) / (mx - mn || 1)) * h}`).join(" ");
-  return `<svg viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${up ? "#2de2a0" : "#ff5c7a"}" stroke-width="1.4" points="${pts}"/></svg>`;
+  const mn = Math.min(...arr), mx = Math.max(...arr), w = 90, h = 28;
+  const pts = arr.map((v, i) => `${((i / (arr.length - 1)) * w).toFixed(1)},${(h - 2 - ((v - mn) / (mx - mn || 1)) * (h - 4)).toFixed(1)}`).join(" ");
+  return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="${up ? "var(--mint)" : "var(--terra)"}" stroke-width="1.6" points="${pts}"/></svg>`;
 }
-function renderTape(market) {
-  const one = market.filter(m => m.last).map(m => `<div class="tk" data-s="${m.symbol}"><span class="s">${m.symbol}</span><span class="n">${esc(m.name)}</span>
-    <span>${fmt(m.last)}</span><span class="${m.chg_1d >= 0 ? "up" : "down"}">${pct(m.chg_1d)}</span>${spark(m.spark, m.chg_20d >= 0)}</div>`).join("");
-  const tape = $("#tape");
-  if (tape.dataset.v !== one) { tape.dataset.v = one; tape.innerHTML = one + one; }
-  tape.querySelectorAll(".tk").forEach(el => el.onclick = () => selectSymbol(el.dataset.s));
+function stateOf(m) {
+  const d = S.decisions[m.symbol];
+  if (d?.summary) return d.summary;
+  const v = m.verdict || {};
+  return v.state ? { state: v.state, label: v.label, cause: v.cause } : { state: "aucune", label: "Pas d’analyse" };
 }
-function verdictTag(v) {
-  if (!v?.final) return `<span class="tag">pas d'analyse</span>`;
-  const c = v.final === "GO" ? "go" : v.final === "GO SMALLER" ? "small" : "nogo";
-  return `<span class="tag ${c}">${v.final}</span>`;
+function dots(d) {
+  const g = d?.gates || []; if (!g.length) return `<span class="dots">—</span>`;
+  return `<span class="dots" aria-label="${d.gates_met} conditions minimales sur ${g.length}">${g.map(x => `<i class="${x.ok ? "ok" : ""}" title="${esc(x.label)}"></i>`).join("")}<em>${d.gates_met}/${g.length}</em></span>`;
 }
-function renderCards(market) {
-  $("#cards").innerHTML = market.map(m => m.error ? `<div class="card"><div class="s">${m.symbol}</div><div class="f">${esc(m.error)}</div></div>` :
-    `<div class="card ${m.symbol === S.symbol ? "on" : ""} ${m.symbol === S.analysing ? "busy" : ""}" data-s="${m.symbol}">
-      <div class="s">${m.symbol}</div><div class="p">${fmt(m.last)} <span class="${m.chg_1d >= 0 ? "up" : "down"}" style="font-size:12px">${pct(m.chg_1d)}</span></div>
-      <div class="f">${verdictTag(m.verdict)}<span class="tag ${m.confirms ? "ok" : "warn"}">${m.confirms ? "marché confirme" : "pas de confirmation"}</span>
-      <span class="tag ${m.liquidity_ok ? "ok" : "warn"}">${m.liquidity_ok ? "liquide" : "peu liquide"}</span></div></div>`).join("");
-  $("#cards").querySelectorAll(".card[data-s]").forEach(el => el.onclick = () => selectSymbol(el.dataset.s));
-  $("#chips").innerHTML = market.map(m => `<span class="chip ${m.symbol === S.symbol ? "on" : ""}" data-s="${m.symbol}">${m.symbol}</span>`).join(" ");
-  $("#chips").querySelectorAll(".chip").forEach(el => el.onclick = () => selectSymbol(el.dataset.s));
-  $("#news-chips").innerHTML = `<span class="chip ${!S.newsFilter ? "on" : ""}" data-s="">Toutes</span> ` +
-    market.map(m => `<span class="chip ${m.symbol === S.newsFilter ? "on" : ""}" data-s="${m.symbol}">${m.symbol}</span>`).join(" ");
-  $("#news-chips").querySelectorAll(".chip").forEach(el => el.onclick = () => { S.newsFilter = el.dataset.s; if (el.dataset.s) S.symbol = el.dataset.s; loadNews(); renderCards(S.state.market); });
+function attentionItems() {
+  const st = S.state, items = [];
+  if (!st) return items;
+  if (st.kill) items.push({ cls: "danger", ic: "■", t: "Arrêt d’urgence actif", d: "Aucun achat simulé ne peut être exécuté.", a: ["Pilotage", "#pilotage"] });
+  for (const p of st.pending) items.push({ cls: "go", ic: "⏱", t: `Achat simulé ${p.order.symbol} en attente de ton veto`, d: `${Math.floor(p.order.qty)} titres à ${fmt(p.order.entry)} MAD · exécution dans ${p.seconds_left} s`, a: ["Dossier", "#dossier/" + p.order.symbol] });
+  const age = S.session ? DAYS(S.session) : null;
+  if (age != null && age > MAX_AGE) items.push({ cls: "danger", ic: "⌛", t: `Cours trop anciens (${ago(age)})`, d: "La loi « données » bloque tout achat tant qu’ils ne sont pas mis à jour.", a: ["Pilotage", "#pilotage"] });
+  const pannes = st.market.filter(m => stateOf(m).state === "panne");
+  if (pannes.length) {
+    const causes = [...new Set(pannes.map(m => stateOf(m).cause).filter(Boolean))];
+    items.push({ cls: "panne", ic: "⚠", t: `${pannes.length} dossier${pannes.length > 1 ? "s" : ""} en panne : ${pannes.map(m => m.symbol).join(", ")}`,
+      d: (causes.join(" · ") || "Analyse interrompue") + ". Ce ne sont pas des NO-GO : aucun verdict n’a été rendu.", a: ["Voir", "#dossier/" + pannes[0].symbol] });
+  }
+  for (const m of st.market) { const s = stateOf(m); if (s.state === "achat" || s.state === "reduit") items.push({ cls: "go", ic: "▲", t: `${m.symbol} : ${s.label.toLowerCase()} proposé`, d: S.decisions[m.symbol]?.statement || "", a: ["Dossier", "#dossier/" + m.symbol] }); }
+  // la valeur la plus proche de remplir les conditions minimales
+  const near = st.market.map(m => ({ m, d: S.decisions[m.symbol] })).filter(x => x.d?.gates?.length && x.d.gates_met < x.d.gates.length)
+    .sort((a, b) => (b.d.gates_met / b.d.gates.length) - (a.d.gates_met / a.d.gates.length))[0];
+  if (near) {
+    const miss = near.d.gates.filter(g => !g.ok);
+    items.push({ cls: "near", ic: "◎", t: `${near.m.symbol} est la plus proche de basculer : ${near.d.gates_met} conditions sur ${near.d.gates.length}`,
+      d: `Il manque : ${miss.map(g => g.label.toLowerCase()).join(", ")}. ${miss[0]?.need || ""}`, a: ["Comprendre", "#dossier/" + near.m.symbol] });
+  }
+  if (!items.length || items.every(i => i.cls === "near")) items.unshift({ cls: "calm", ic: "✓", t: "Rien ne presse", d: st.current ? `Le comité examine ${st.current.symbol}.` : "Le comité est au repos. Aucun ordre ni aucune panne." });
+  return items;
 }
-function renderHud() {
-  const m = S.state?.market.find(x => x.symbol === S.symbol); if (!m || !m.last) return;
-  const v = m.verdict?.final || "—", col = v === "GO" ? "var(--up)" : v === "GO SMALLER" ? "var(--amber)" : v === "NO-GO" ? "var(--down)" : "var(--dim)";
-  $("#hud").innerHTML = `<div>CARBON <span class="v" style="color:${col}">${v}</span></div>
-    <div>Risque autorisé ${fmt(m.risk_pct)} % · vol. ${fmt(m.vol * 100, 1)} % (${esc(m.vol_model.split(" (")[0])})</div>
-    <div>Liquidité ${fmt(m.adv_mad, 0)} MAD/séance · ${m.confirms ? "le marché confirme" : "le marché ne confirme pas"}</div>
-    <div style="color:var(--faint)">${esc(m.verdict?.generated || "aucune analyse")} · séance du ${m.date}</div>
-    <div style="color:var(--faint);font-size:10.5px">${esc(S.source || "")}</div>`;
+function renderToday() {
+  const st = S.state; if (!st) return;
+  const age = S.session ? DAYS(S.session) : null;
+  const items = attentionItems();
+  const urgent = items.filter(i => !["calm", "near"].includes(i.cls)).length;
+  $("#today-title").textContent = urgent ? `${urgent} point${urgent > 1 ? "s" : ""} mérite${urgent > 1 ? "nt" : ""} ton attention.` : "Rien ne presse.";
+  $("#today-sub").innerHTML = S.session ? `Cours de la séance du <b>${esc(longDate(S.session))}</b>, ${ago(age)}. ` +
+    (age > MAX_AGE ? `<span class="down">Achats bloqués tant que les cours ne sont pas mis à jour.</span>` : "Pas de cotation en continu : le desk travaille sur la dernière séance publiée.") : "Aucun cours disponible.";
+  $("#attention").innerHTML = items.map(i => `<li class="att ${i.cls}"><span class="ic" aria-hidden="true">${i.ic}</span><div><b>${esc(i.t)}</b><span>${esc(i.d)}</span></div>${i.a ? `<a class="btn ghost small" href="${i.a[1]}">${esc(i.a[0])}</a>` : ""}</li>`).join("");
+  // portefeuille : ce qui s'est réellement passé
+  const pf = st.portfolio, unreal = pf.positions.reduce((a, p) => a + p.pnl, 0);
+  const hist = pf.history.slice().reverse();
+  $("#wallet").innerHTML = `<div class="wallet-big">${fmt(pf.equity)}<small>MAD</small> <span class="${pf.perf_pct >= 0 ? "up" : "down"}" style="font-size:18px">${pf.perf_pct >= 0 ? "+" : ""}${fmt(pf.perf_pct)} %</span></div>
+    <dl class="kv"><dt>Capital de départ</dt><dd>${fmt(pf.initial, 0)} MAD</dd><dt>Liquidités disponibles</dt><dd>${fmt(pf.available ?? pf.cash)} MAD</dd>
+    <dt>Positions ouvertes</dt><dd>${pf.positions.length}</dd><dt>Gain latent</dt><dd class="${unreal >= 0 ? "up" : "down"}">${fmt(unreal)} MAD</dd>
+    <dt>Ordres limites ouverts</dt><dd>${(pf.orders || []).length}</dd></dl>
+    <div class="truth"><h3>Ce qui s’est réellement passé</h3>${hist.length ? hist.slice(0, 5).map(h => `<div class="move"><span>${esc(shortDate(h.date))} · ${esc(h.action)} ${h.qty} ${esc(h.symbol)} à ${fmt(h.price)}</span>${h.pnl != null ? `<span class="${h.pnl >= 0 ? "up" : "down"}">${fmt(h.pnl)}</span>` : ""}</div>`).join("")
+      : `<p class="h-note">Aucun ordre fictif exécuté depuis le départ. Le portefeuille est resté en liquidités.</p>`}
+      ${pf.positions.map(p => `<div class="move"><span><b>${esc(p.symbol)}</b> · ${p.qty} titres · entrée ${fmt(p.entry)} · stop ${fmt(p.stop)}</span><span class="${p.pnl >= 0 ? "up" : "down"}">${fmt(p.pnl)}</span></div>`).join("")}</div>`;
+  // watchlist
+  $("#watch").innerHTML = st.market.map(m => {
+    if (m.error) return `<div class="wrow"><span class="sym">${esc(m.symbol)}<span class="nm">${esc(m.error)}</span></span></div>`;
+    const s = stateOf(m), d = S.decisions[m.symbol];
+    return `<button type="button" class="wrow ${st.current?.symbol === m.symbol ? "busy" : ""}" data-s="${m.symbol}" aria-label="${esc(m.symbol)}, ${esc(m.name)}, ${fmt(m.last)} dirhams, ${esc(s.label)}">
+      <span class="sym">${esc(m.symbol)}<span class="nm">${esc(m.name)}</span></span>
+      <span class="px">${fmt(m.last)}<small class="${m.chg_1d >= 0 ? "up" : "down"}">${pct(m.chg_1d)}</small></span>
+      ${spark(m.spark, m.chg_20d >= 0)}
+      <span class="state ${s.state}" title="${esc(s.cause || "")}">${esc(s.label)}</span>${dots(d)}<span class="arrow" aria-hidden="true">→</span></button>`;
+  }).join("");
+  $$("#watch .wrow[data-s]").forEach(b => b.onclick = () => { setSymbol(b.dataset.s); location.hash = "#dossier/" + b.dataset.s; });
 }
 
-/* ------------------------------------------------------------------ graphique */
+/* ------------------------------------------------------------------ dossier */
+function renderPicker() {
+  const st = S.state; if (!st) return;
+  $("#picker").innerHTML = st.market.map(m => `<button type="button" role="tab" aria-selected="${m.symbol === S.symbol}" data-s="${m.symbol}" tabindex="${m.symbol === S.symbol ? 0 : -1}">
+    <span class="pip ${stateOf(m).state}" aria-hidden="true"></span>${esc(m.symbol)}</button>`).join("");
+  $$("#picker button").forEach((b, i, all) => {
+    b.onclick = () => { setSymbol(b.dataset.s); openDossier(); };
+    b.onkeydown = e => { const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!k) return; e.preventDefault(); const n = all[(i + k + all.length) % all.length]; n.focus(); n.click(); };
+  });
+}
+async function openDossier() {
+  renderPicker();
+  const sym = S.symbol;
+  if (FIL.busy && FIL.liveSymbol !== sym) FIL.end();
+  let d = S.decisions[sym];
+  try { d = await api(`/api/decision/${sym}`); S.decisions[sym] = d; } catch { /* hors ligne */ }
+  if (sym !== S.symbol) return;
+  renderDossier(d);
+  drawChart();
+  loadNotes();
+}
+function renderDossier(d) {
+  const m = S.state?.market.find(x => x.symbol === S.symbol) || {};
+  const s = d?.summary || { state: "aucune", label: "Pas d’analyse" };
+  $("#dos-eyebrow").textContent = `${S.symbol} · ${d?.name || m.name || ""} · séance du ${shortDate(d?.session || m.date)}`;
+  const pill = $("#dos-state"); pill.className = "state " + s.state; pill.textContent = s.label;
+  $("#dos-meta").textContent = d?.generated ? `analyse du ${shortDate(d.generated)} à ${d.generated.slice(11, 16)} UTC` : "";
+  const stmt = $("#statement"); stmt.textContent = d?.statement || "Aucune analyse enregistrée pour cette valeur."; stmt.classList.toggle("panne", s.state === "panne");
+  const lv = $("#dos-lastvalid");
+  lv.hidden = !(s.state === "panne" || s.state === "tri");
+  lv.innerHTML = d?.last_valid ? `Dernier verdict valide : <b>${esc(d.last_valid.final)}</b> du ${esc(shortDate(d.last_valid.generated))}.` : "Aucun verdict valide antérieur n’est conservé pour cette valeur.";
+  if (!FIL.busy) FIL.render(d?.path || []);
+  // seuils de bascule
+  const gs = d?.gates || [];
+  $("#gates-note").textContent = d?.session ? `Conditions minimales d’un achat, mesurées à la séance du ${shortDate(d.session)}. Remplies, elles n’obligent pas le comité à acheter.` : "Conditions minimales d’un achat.";
+  const val = g => g.unit === "MAD/séance" ? `${fmt(g.value, 0)} / ${fmt(g.threshold, 0)} MAD` : g.unit === "MAD" ? `clôture ${fmt(g.value)} · MM50 ${fmt(g.threshold)}` :
+    g.unit === "jours" ? `${g.value} j · max ${fmt(g.threshold, 0)} j` : g.unit ? `${fmt(g.value)} · seuil ${fmt(g.threshold)}` : esc(g.value);
+  $("#gates").innerHTML = gs.length ? gs.map(g => `<div class="gate ${g.ok ? "ok" : "ko"}"><span class="ic" aria-label="${g.ok ? "rempli" : "non rempli"}">${g.ok ? "✓" : "✕"}</span>
+    <span class="gl">${esc(g.label)}<small>${val(g)}</small></span>
+    ${g.ratio != null ? `<span class="track" aria-hidden="true"><i style="width:${Math.min(100, g.ratio * 66.6).toFixed(1)}%"></i><b></b></span>` : `<span></span>`}
+    ${g.need ? `<span class="need">${esc(g.need)}</span>` : ""}</div>`).join("") + `<p class="gates-sum">${d.gates_met} condition${d.gates_met > 1 ? "s" : ""} sur ${gs.length} remplie${d.gates_met > 1 ? "s" : ""}. Le trait blanc marque le seuil.</p>`
+    : `<p class="empty">Pas encore d’indicateurs pour cette valeur.</p>`;
+  // sources et consommation
+  $("#dos-sources").innerHTML = (d?.articles || []).length ? d.articles.slice(0, 12).map(a => `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.title)}<small>${esc(a.source || "")} ${a.date ? "· " + esc(a.date) : ""}</small></a>`).join("")
+    : `<p class="h-note">Aucun article marocain lu lors de cette analyse.</p>`;
+  const u = d?.usage;
+  $("#dos-usage").innerHTML = u ? `<p class="tot">${esc(u.attempts)} tentative${u.attempts > 1 ? "s" : ""}</p>` + (u.events || []).map(e => `<p>${esc(e.role)} · ${esc(e.status)} · entrée ${esc(e.input ?? "n/d")} · sortie ${esc(e.output ?? "n/d")} · ${e.usd == null ? "coût inconnu" : "$" + fmt(e.usd, 4)}</p>`).join("")
+    : `<p class="h-note">Consommation non enregistrée dans cette archive.</p>`;
+  $("#btn-replay").disabled = !(d?.path || []).length;
+}
+$("#btn-replay").onclick = () => { if (!FIL.replay()) toast("Rien à rejouer pour l’instant.", "info"); };
+$("#btn-wake").onclick = async () => {
+  const left = S.state?.budget_left ?? 0;
+  if (!confirm(`Réveiller les agents sur ${S.symbol} ?\n\nUne analyse complète utilise jusqu’à 4 appels Gemini (budget restant aujourd’hui : ${left}). Le résultat reste une simulation.`)) return;
+  try { const r = await post(`/api/analyze/${S.symbol}`); toast(r.message, r.ok ? "good" : "info"); } catch { toast("Demande refusée par le serveur.", "bad"); }
+};
+
+/* graphique (Plotly, local) */
 async function drawChart() {
-  if (!$("#salle").classList.contains("on")) return;
-  let d; try { d = await api(`/api/bars/${S.symbol}?n=260`); } catch { return; }
+  if (S.page !== "dossier" || !window.Plotly) return;
+  let d; try { d = await api(`/api/bars/${S.symbol}?n=180`); } catch { $("#chart").innerHTML = `<p class="empty">Cours indisponibles.</p>`; return; }
   if (!d.bars) return;
   const b = d.bars, x = b.map(r => r[0]), cl = b.map(r => r[4]);
   const mm = n => cl.map((_, i) => i + 1 >= n ? cl.slice(i - n + 1, i + 1).reduce((a, c) => a + c, 0) / n : null);
+  const mint = "#5ad6a6", terra = "#f0806a";
   const traces = [
     { type: "candlestick", x, open: b.map(r => r[1]), high: b.map(r => r[2]), low: b.map(r => r[3]), close: cl, name: S.symbol,
-      increasing: { line: { color: "#2de2a0" }, fillcolor: "#2de2a0" }, decreasing: { line: { color: "#ff5c7a" }, fillcolor: "#ff5c7a" } },
-    { type: "scatter", x, y: mm(20), name: "MM20", line: { color: "#33d1ff", width: 1.3 } },
-    { type: "scatter", x, y: mm(50), name: "MM50", line: { color: "#9b7bff", width: 1.3 } },
-    { type: "bar", x, y: b.map(r => r[5]), yaxis: "y2", marker: { color: b.map(r => r[4] >= r[1] ? "rgba(45,226,160,.35)" : "rgba(255,92,122,.35)") }, showlegend: false },
+      increasing: { line: { color: mint, width: 1 }, fillcolor: mint }, decreasing: { line: { color: terra, width: 1 }, fillcolor: terra } },
+    { type: "scatter", x, y: mm(20), name: "MM20", line: { color: "#55cdf2", width: 1.3 } },
+    { type: "scatter", x, y: mm(50), name: "MM50", line: { color: "#b3abff", width: 1.3 } },
+    { type: "bar", x, y: b.map(r => r[5]), yaxis: "y2", marker: { color: b.map(r => r[4] >= r[1] ? "rgba(90,214,166,.35)" : "rgba(240,128,106,.35)") }, showlegend: false, name: "volume" },
   ];
-  for (const [kind, color, sym] of [["achat", "#2de2a0", "triangle-up"], ["vente", "#ff5c7a", "triangle-down"]]) {
-    const pts = d.trades.filter(t => t.action.startsWith(kind) && t.date >= x[0]);
-    if (pts.length) traces.push({ type: "scatter", mode: "markers", x: pts.map(t => t.date), y: pts.map(t => t.price), name: `${kind} simulé`,
-      marker: { symbol: sym, size: 14, color, line: { color: "#fff", width: 1 } } });
+  for (const [kind, color, sym] of [["achat", mint, "triangle-up"], ["vente", terra, "triangle-down"]]) {
+    const pts = (d.trades || []).filter(t => t.action.startsWith(kind) && t.date >= x[0]);
+    if (pts.length) traces.push({ type: "scatter", mode: "markers", x: pts.map(t => t.date), y: pts.map(t => t.price), name: `${kind} simulé`, marker: { symbol: sym, size: 13, color, line: { color: "#fff", width: 1 } } });
   }
   const shapes = [], ann = [];
-  if (d.order) for (const [lvl, lab, c] of [[d.order.entry, "entrée", "#dfe7f5"], [d.order.stop, "stop", "#ff5c7a"], [d.order.target_1, "obj. 1", "#2de2a0"], [d.order.target_2, "obj. 2", "#2de2a0"]]) {
+  if (d.order) for (const [lvl, lab, c] of [[d.order.entry, "entrée", "#eeedf7"], [d.order.stop, "stop", terra], [d.order.target_1, "obj. 1", mint]]) {
+    if (lvl == null) continue;
     shapes.push({ type: "line", xref: "paper", x0: 0, x1: 1, y0: lvl, y1: lvl, line: { color: c, width: 1, dash: "dot" } });
     ann.push({ xref: "paper", x: 1, y: lvl, text: `${lab} ${fmt(lvl)}`, showarrow: false, font: { color: c, size: 10 }, xanchor: "right", yanchor: "bottom" });
   }
+  $("#chart-note").textContent = `${d.source || ""}`;
   Plotly.react("chart", traces, {
-    paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: "#9aa7c0", family: "Segoe UI" }, margin: { l: 10, r: 56, t: 10, b: 24 },
-    xaxis: { rangeslider: { visible: false }, gridcolor: "rgba(120,160,255,.07)", rangebreaks: [{ bounds: ["sat", "mon"] }] },
-    yaxis: { side: "right", gridcolor: "rgba(120,160,255,.07)", domain: [0.22, 1], title: { text: "MAD", font: { size: 10 } } },
-    yaxis2: { domain: [0, 0.18], showgrid: false, side: "right" }, legend: { orientation: "h", x: 0.4, y: 1.06, font: { size: 11 } },
-    shapes, annotations: ann, hovermode: "x unified",
-  }, { displayModeBar: false, responsive: true });
-  S.source = d.source; renderHud();
-}
-function selectSymbol(s) {
-  S.symbol = s; loadDecision(s); $("#notes-sym").textContent = s;
-  renderCards(S.state?.market || []); renderHud(); drawChart(); loadNotes();
+    paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: "#b3b6cf", family: "Segoe UI, system-ui, sans-serif", size: 11 },
+    margin: { l: 8, r: 52, t: 8, b: 26 }, dragmode: false,
+    xaxis: { rangeslider: { visible: false }, gridcolor: "rgba(176,184,255,.07)", rangebreaks: [{ bounds: ["sat", "mon"] }] },
+    yaxis: { side: "right", gridcolor: "rgba(176,184,255,.07)", domain: [0.24, 1] }, yaxis2: { domain: [0, 0.18], showgrid: false, side: "right", showticklabels: false },
+    legend: { orientation: "h", x: 0, y: 1.08, font: { size: 11 } }, shapes, annotations: ann, hovermode: "x unified",
+  }, { displayModeBar: false, responsive: true, locale: "fr" });
 }
 
-/* ------------------------------------------------------------------ ordres / portefeuille */
+/* notes humaines */
+async function loadNotes() {
+  const d = await api(`/api/bars/${S.symbol}?n=2`).catch(() => ({ notes: [] }));
+  $("#notes").innerHTML = (d.notes || []).slice().reverse().map(n => `<div class="n"><small>${esc(n.time.replace("T", " "))}</small>${esc(n.text)}</div>`).join("") || `<p class="h-note">Aucune note sur ${esc(S.symbol)}.</p>`;
+}
+$("#btn-note").onclick = async () => {
+  const text = $("#note-text").value.trim(); if (!text) return $("#note-text").focus();
+  try { await post("/api/notes", { symbol: S.symbol, text }); $("#note-text").value = ""; loadNotes(); toast(`Note transmise aux agents pour ${S.symbol}.`, "good"); }
+  catch { toast("Note refusée.", "bad"); }
+};
+
+/* ------------------------------------------------------------------ ordres en attente : droit de veto toujours visible */
 function renderPending(list) {
-  const box = $("#pending");
-  if (!list.length) { box.innerHTML = `<div class="empty">Aucun achat en attente. Les agents décident seuls ; vous gardez le dernier mot pendant le délai de veto.</div>`; return; }
-  box.innerHTML = list.map(p => {
-    const tot = Math.max(1, S.state.settings.veto_seconds), frac = p.seconds_left / tot, C = 2 * Math.PI * 24;
-    const o = p.order;
-    return `<div class="order"><svg class="ring" viewBox="0 0 58 58"><circle cx="29" cy="29" r="24" stroke="rgba(255,255,255,.08)"/>
-      <circle cx="29" cy="29" r="24" stroke="#ffb547" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}" transform="rotate(-90 29 29)" stroke-linecap="round"/>
-      <text x="29" y="33" text-anchor="middle" fill="#ffb547" font-size="13" font-family="Consolas">${p.seconds_left}s</text></svg>
-      <div><div class="ttl">ACHAT ${Math.floor(o.qty)} ${o.symbol} <span class="tag small">${esc(p.verdict)}</span></div>
-      <div class="sub">entrée ${fmt(o.entry)} · stop ${fmt(o.stop)} · obj. ${fmt(o.target_1)} / ${fmt(o.target_2)} MAD</div>
-      <div class="acts"><button class="btn danger" data-veto="${p.id}">✕ Veto</button><button class="btn" data-ok="${p.id}">✓ Exécuter</button></div></div></div>`;
-  }).join("");
-  box.querySelectorAll("[data-veto]").forEach(b => b.onclick = async () => toast((await post(`/api/orders/${b.dataset.veto}/veto`)).message, "bad"));
-  box.querySelectorAll("[data-ok]").forEach(b => b.onclick = async () => toast((await post(`/api/orders/${b.dataset.ok}/approve`)).message, "good"));
-}
-function renderPortfolio(pf) {
-  const perfClass = pf.perf_pct >= 0 ? "up" : "down";
-  $("#perf").innerHTML = `<span class="${perfClass}">${pf.perf_pct >= 0 ? "+" : ""}${fmt(pf.perf_pct)} %</span>`;
-  const unreal = pf.positions.reduce((a, p) => a + p.pnl, 0);
-  $("#kpis").innerHTML = [["Valeur", fmt(pf.equity) + " MAD"], ["Liquidités", fmt(pf.cash) + " MAD"], ["Capital initial", fmt(pf.initial, 0) + " MAD"],
-    ["P&L latent", `<span class="${unreal >= 0 ? "up" : "down"}">${fmt(unreal)} MAD</span>`]].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
-  const pos = pf.positions.map(p => `<div class="pos"><div><b>${p.symbol}</b> · ${p.qty} actions<div class="m">entrée ${fmt(p.entry)} · dernier ${fmt(p.last)} · stop ${fmt(p.stop)}</div></div>
-    <div style="text-align:right"><div class="${p.pnl >= 0 ? "up" : "down"}">${fmt(p.pnl)} MAD</div><button class="btn ghost" data-close="${p.symbol}">Vendre</button></div></div>`).join("");
-  const hist = pf.history.slice(-6).reverse().map(h => `<div class="pos"><div class="m">${h.date} · ${esc(h.action)} ${h.qty} ${h.symbol} à ${fmt(h.price)}</div>${h.pnl != null ? `<div class="${h.pnl >= 0 ? "up" : "down"}">${fmt(h.pnl)}</div>` : ""}</div>`).join("");
-  const lim = (pf.orders || []).map(o => `<div class="pos"><div><b>${o.symbol}</b> · ordre limite<div class="m">${o.remaining}/${o.qty} titres à ${fmt(o.limit)} max · ${o.sessions_left} séance(s)</div></div>
-    <button class="btn ghost" data-cancel="${o.symbol}">Annuler</button></div>`).join("");
-  $("#positions").innerHTML = (lim ? `<h3 style="margin:0 0 4px">Ordres limites ouverts</h3>${lim}` : "") + (pos || `<div class="empty">Aucune position ouverte.</div>`) + (hist ? `<h3 style="margin:14px 0 4px">Derniers mouvements</h3>${hist}` : "");
-  $("#positions").querySelectorAll("[data-cancel]").forEach(b => b.onclick = async () => toast((await post(`/api/limit/${b.dataset.cancel}/cancel`)).message, "info"));
-  $("#positions").querySelectorAll("[data-close]").forEach(b => b.onclick = async () => {
-    if (!confirm(`Vendre toute la position fictive ${b.dataset.close} au dernier cours ?`)) return;
-    toast((await post(`/api/positions/${b.dataset.close}/close`)).message, "info");
-  });
+  const box = $("#pending-dock");
+  if (!list?.length) { box.innerHTML = ""; return; }
+  const tot = Math.max(1, S.state.settings.veto_seconds), C = 2 * Math.PI * 24;
+  box.innerHTML = list.map(p => { const o = p.order, frac = p.seconds_left / tot;
+    return `<div class="order" role="alertdialog" aria-label="Achat simulé ${esc(o.symbol)} en attente de veto">
+      <svg class="ring" viewBox="0 0 58 58" aria-hidden="true"><circle cx="29" cy="29" r="24" stroke="rgba(255,255,255,.1)"/>
+      <circle cx="29" cy="29" r="24" stroke="#f2b33d" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}" transform="rotate(-90 29 29)" stroke-linecap="round"/>
+      <text x="29" y="33" text-anchor="middle" fill="#f2b33d" font-size="13">${p.seconds_left}s</text></svg>
+      <div><b>Achat simulé · ${Math.floor(o.qty)} ${esc(o.symbol)}</b><span class="sub">${esc(p.verdict)} · entrée ${fmt(o.entry)} · stop ${fmt(o.stop)} MAD</span>
+      <div class="row-btns"><button class="btn danger small" data-veto="${p.id}" type="button">Veto</button><button class="btn go small" data-ok="${p.id}" type="button">Exécuter</button><a class="btn ghost small" href="#dossier/${esc(o.symbol)}">Pourquoi ?</a></div></div></div>`; }).join("");
+  $$("[data-veto]", box).forEach(b => b.onclick = async () => toast((await post(`/api/orders/${b.dataset.veto}/veto`)).message, "bad"));
+  $$("[data-ok]", box).forEach(b => b.onclick = async () => toast((await post(`/api/orders/${b.dataset.ok}/approve`)).message, "good"));
 }
 
-/* ------------------------------------------------------------------ journal / pensées en direct */
-const LABEL = { news: "ACTU", agent: "AGENT", verdict: "VERDICT", order_pending: "ORDRE", order_filled: "EXÉCUTÉ", order_vetoed: "VETO",
-  order_refused: "REFUS", order_placed: "ORDRE LIMITE", error: "ERREUR", system: "SYSTÈME", queued: "FILE", analysis_start: "ANALYSE", human: "HUMAIN", kill: "ARRÊT",
-  budget: "BUDGET", settings: "RÉGLAGES", position_event: "POSITION" };
+/* ------------------------------------------------------------------ événements en direct */
+const LABEL = { news: "ACTU", agent: "AGENT", verdict: "VERDICT", order_pending: "ORDRE", order_filled: "EXÉCUTÉ", order_vetoed: "VETO", order_refused: "REFUS",
+  order_placed: "ORDRE LIMITE", error: "ERREUR", system: "SYSTÈME", queued: "FILE", analysis_start: "ANALYSE", human: "HUMAIN", kill: "ARRÊT", budget: "BUDGET",
+  settings: "RÉGLAGES", position_event: "POSITION" };
 function eventText(e) {
   switch (e.kind) {
     case "news": return `${e.item.symbol} · ${e.item.source} · ${e.item.titre}`;
     case "agent": return `${e.symbol} · ${e.agent} · ${e.status}`;
-    case "verdict": return `${e.symbol} → ${e.final} (${e.calls} appels IA)`;
-    case "order_pending": return `ACHAT ${Math.floor(e.order.qty)} ${e.order.symbol} à ${fmt(e.order.entry)} · veto possible ${e.veto_seconds}s`;
-    case "order_filled": case "order_refused": case "order_placed": return e.message;
+    case "verdict": return `${e.symbol} → ${e.final} (${e.calls} tentative(s) Gemini)`;
+    case "order_pending": return `ACHAT ${Math.floor(e.order.qty)} ${e.order.symbol} à ${fmt(e.order.entry)} · veto possible ${e.veto_seconds} s`;
     case "order_vetoed": return `${e.symbol} annulé · ${e.reason}`;
-    case "queued": return `${e.symbol} · ${e.reason}`;
-    case "analysis_start": return `${e.symbol} · ${e.reason}`;
-    case "kill": return e.on ? "arrêt d'urgence ACTIVÉ" : "arrêt d'urgence levé";
+    case "queued": case "analysis_start": return `${e.symbol} · ${e.reason}`;
+    case "kill": return e.on ? "arrêt d’urgence ACTIVÉ" : "arrêt d’urgence levé";
     case "settings": return "réglages mis à jour";
     default: return e.message || "";
   }
 }
 function logEvent(e) {
-  const line = `<div class="e"><span class="k">${e.t.slice(11, 19)} ${LABEL[e.kind] || e.kind}</span>${esc(eventText(e))}</div>`;
-  for (const id of ["#log", "#log2"]) { const el = $(id); el.insertAdjacentHTML("afterbegin", line); while (el.children.length > 200) el.lastChild.remove(); }
-}
-function addThought(e) {
-  const a = AGENTS[e.agent], color = a?.color || "#7c8aa5";
-  const el = document.createElement("div"); el.className = "t"; el.style.borderLeftColor = color;
-  el.innerHTML = `<div class="who" style="color:${color}">${esc(e.agent)} · ${esc(e.symbol || "")}</div><div class="txt">${esc(e.text)}</div><div class="meta">${e.t.slice(11, 19)} · ${esc(e.status)}</div>`;
-  const box = $("#thoughts"); box.prepend(el); while (box.children.length > 40) box.lastChild.remove();
+  const el = $("#log");
+  el.insertAdjacentHTML("afterbegin", `<div class="e"><span class="k">${esc(e.t.slice(5, 16).replace("T", " "))} ${LABEL[e.kind] || e.kind}</span>${esc(eventText(e))}</div>`);
+  while (el.children.length > 250) el.lastChild.remove();
 }
 function onEvent(e, live) {
   S.lastId = Math.max(S.lastId, e.id);
   logEvent(e);
-  if (e.kind === "agent") {
-    addThought(e);
-    if (live) window.THEATRE?.step(e.agent, e.status, e.text);
-    if (live) { S.thinking = NEXT[e.agent] || null; const a = AGENTS[e.agent]; a && window.FIELD?.pulse(a.rgb); }
-  }
   if (!live) return;
-  if (e.kind === "analysis_start") { S.thinking = "Neon"; S.analysing = e.symbol; window.THEATRE?.open(e.symbol, nameOf(e.symbol), e.reason); }
-  if (e.kind === "verdict") { S.thinking = null; window.THEATRE?.verdict(e.final, [...(e.reasons || []), ...(e.laws || []).slice(0, 2)]);
-    if (!window.THEATRE?.isOpen) toast(`<b>${e.symbol}</b> · Desk : <b>${e.final}</b>`, e.final === "NO-GO" ? "info" : "good");
-    if (e.symbol === S.symbol) { drawChart(); loadDecision(e.symbol); } if (["GO", "GO SMALLER"].includes(e.final)) notify(`Verdict ${e.final} sur ${e.symbol}`, (e.reasons || []).join(" · ")); }
-  if (e.kind === "order_pending") { window.FIELD?.pulse("255,181,71"); toast(`Ordre simulé en attente : <b>achat ${Math.floor(e.order.qty)} ${e.order.symbol}</b>. Veto possible ${e.veto_seconds} s.`, "info");
-    notify(`Achat simulé en attente : ${e.order.symbol}`, `${Math.floor(e.order.qty)} titres à ${fmt(e.order.entry)} MAD · veto possible ${e.veto_seconds} s`); }
-  if (e.kind === "order_placed") { toast(esc(e.message), "info"); notify("Ordre limite placé (simulation)", e.message); }
-  if (e.kind === "order_filled") { window.FIELD?.pulse("45,226,160"); toast(esc(e.message), "good"); drawChart(); notify("Ordre simulé exécuté", e.message); }
-  if (e.kind === "order_vetoed") toast(`${e.symbol} : ordre annulé (${esc(e.reason)})`, "bad");
-  if (e.kind === "news") { S.fresh.add(e.item.url); window.FIELD?.pulse("155,123,255", innerWidth * 0.2, 120); if (location.hash === "#actualites") loadNews(); }
-  if (e.kind === "error") toast(esc(e.message), "bad");
-  if (["order_pending", "order_filled", "order_placed", "order_vetoed", "verdict", "kill", "settings", "queued", "analysis_start"].includes(e.kind)) refresh();
+  if (e.kind === "analysis_start") {
+    if (S.page === "dossier" && S.symbol === e.symbol) FIL.live(e.symbol);
+    else toast(`Le comité examine ${e.symbol}.`, "info", ["Suivre", "#dossier/" + e.symbol]);
+    refresh();
+  }
+  if (e.kind === "agent") {
+    if (S.page === "dossier" && S.symbol === e.symbol && !FIL.busy) FIL.live(e.symbol);
+    if (FIL.liveSymbol === e.symbol) FIL.step(e.agent, e.status, e.text);
+  }
+  if (e.kind === "verdict") {
+    FIL.end();
+    api(`/api/decision/${e.symbol}`).then(d => {
+      S.decisions[e.symbol] = d;
+      if (S.page === "dossier" && S.symbol === e.symbol) { renderDossier(d); FIL.render(d.path, { force: true }); drawChart(); }
+      if (S.page === "aujourdhui") renderToday();
+      toast(`${e.symbol} : ${d.summary?.label || e.final}. ${d.statement || ""}`.slice(0, 220), d.summary?.state === "panne" ? "bad" : "info", ["Dossier", "#dossier/" + e.symbol]);
+      if (["achat", "reduit"].includes(d.summary?.state)) notify(`${d.summary.label} proposé sur ${e.symbol}`, d.statement);
+    }).catch(() => {});
+    refresh();
+  }
+  if (e.kind === "order_pending") { notify(`Achat simulé en attente : ${e.order.symbol}`, `${Math.floor(e.order.qty)} titres à ${fmt(e.order.entry)} MAD · veto possible ${e.veto_seconds} s`); refresh(); }
+  if (e.kind === "order_filled") { toast(e.message, "good"); notify("Ordre simulé exécuté", e.message); refresh(); }
+  if (["order_placed", "order_refused"].includes(e.kind)) { toast(e.message, "info"); refresh(); }
+  if (e.kind === "order_vetoed") { toast(`${e.symbol} : ordre annulé (${e.reason})`, "bad"); refresh(); }
+  if (e.kind === "news") { S.fresh.add(e.item.url); if (S.page === "marche") loadNews(); }
+  if (e.kind === "error") { toast(e.message, "bad"); FIL.end(); }
+  if (["kill", "settings", "queued"].includes(e.kind)) refresh();
 }
 function connect() {
   const es = new EventSource(`/api/stream?since=${S.lastId}`);
-  es.onopen = () => $("#conn").classList.add("live");
+  const c = $("#conn");
+  es.onopen = () => { c.classList.add("live"); c.setAttribute("aria-label", "Connexion en direct : active"); };
   es.onmessage = m => onEvent(JSON.parse(m.data), true);
-  es.onerror = () => { $("#conn").classList.remove("live"); es.close(); setTimeout(connect, 3000); };
+  es.onerror = () => { c.classList.remove("live"); c.setAttribute("aria-label", "Connexion en direct : coupée, nouvelle tentative"); es.close(); setTimeout(connect, 3000); };
 }
 
-/* ------------------------------------------------------------------ actualités */
+/* ------------------------------------------------------------------ marché : actualités et radar */
+function showMarketTab(which) {
+  const news = which === "news";
+  $("#tab-news").setAttribute("aria-selected", String(news)); $("#tab-radar").setAttribute("aria-selected", String(!news));
+  $("#tab-news").tabIndex = news ? 0 : -1; $("#tab-radar").tabIndex = news ? -1 : 0;
+  $("#panel-news").hidden = !news; $("#panel-radar").hidden = news;
+  news ? loadNews() : loadRadar();
+}
+$("#tab-news").onclick = () => history.replaceState(null, "", "#marche") || showMarketTab("news");
+$("#tab-radar").onclick = () => history.replaceState(null, "", "#marche/radar") || showMarketTab("radar");
+$$(".tabs [role=tab]").forEach(t => t.onkeydown = e => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); const o = t.id === "tab-news" ? $("#tab-radar") : $("#tab-news"); o.focus(); o.click(); } });
+function renderNewsChips() {
+  if (!S.state) return; S.newsChips = true;
+  $("#news-chips").innerHTML = `<button type="button" class="chip" data-s="" aria-pressed="${!S.newsFilter}">Toutes</button>` +
+    S.state.market.map(m => `<button type="button" class="chip" data-s="${m.symbol}" aria-pressed="${m.symbol === S.newsFilter}">${m.symbol}</button>`).join("");
+  $$("#news-chips .chip").forEach(c => c.onclick = () => { S.newsFilter = c.dataset.s; renderNewsChips(); loadNews(); });
+}
 async function loadNews() {
-  const items = await api(`/api/news?limit=150${S.newsFilter ? "&symbol=" + S.newsFilter : ""}`);
+  let items = []; try { items = await api(`/api/news?limit=150${S.newsFilter ? "&symbol=" + S.newsFilter : ""}`); } catch { /* hors ligne */ }
   $("#wall").innerHTML = items.length ? items.map(n => {
-    const h = n.human || {}, cls = [S.fresh.has(n.url) ? "fresh" : "", h.tag || ""].join(" ");
-    return `<article class="news ${cls}" data-url="${esc(n.url)}">
-      <div class="h"><span>${esc(n.date || "")} · ${esc(n.source)}</span><span class="tag">${n.symbol}</span></div>
-      <div class="ttl"><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.titre)}</a></div>
-      <div class="acts"><button class="chip ${h.tag === "important" ? "on" : ""}" data-tag="important">★ important</button>
-        <button class="chip ${h.tag === "bruit" ? "on" : ""}" data-tag="bruit">✕ bruit</button>
-        <button class="chip" data-note>✎ note</button></div>
+    const h = n.human || {};
+    return `<article class="news ${S.fresh.has(n.url) ? "fresh" : ""} ${h.tag || ""}" data-url="${esc(n.url)}">
+      <div class="h"><span>${esc(n.date || "")} · ${esc(n.source)}</span><a class="tag" href="#dossier/${esc(n.symbol)}">${esc(n.symbol)}</a></div>
+      <h3 class="t"><a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.titre)}</a></h3>
+      <div class="chips"><button type="button" class="chip" data-tag="important" aria-pressed="${h.tag === "important"}">★ important</button>
+        <button type="button" class="chip" data-tag="bruit" aria-pressed="${h.tag === "bruit"}">✕ bruit</button></div>
       ${h.note ? `<div class="hn">« ${esc(h.note)} »</div>` : ""}</article>`;
-  }).join("") : `<div class="empty">Aucune actualité encore. Le moteur relit les flux toutes les ${S.state?.settings.news_minutes ?? 15} minutes.</div>`;
+  }).join("") : `<p class="empty">Aucune actualité pour l’instant. Le moteur relit les flux toutes les ${S.state?.settings.news_minutes ?? 15} minutes.</p>`;
   const byUrl = Object.fromEntries(items.map(n => [n.url, n]));
-  $("#wall").querySelectorAll(".news").forEach(card => {
+  $$("#wall .news").forEach(card => {
     const n = byUrl[card.dataset.url];
-    card.querySelectorAll("[data-tag]").forEach(b => b.onclick = async () => {
-      const tag = (n.human?.tag === b.dataset.tag) ? null : b.dataset.tag;
-      await post("/api/news/tag", { url: n.url, tag, note: n.human?.note || "", symbol: n.symbol, title: n.titre });
-      loadNews();
+    $$("[data-tag]", card).forEach(b => b.onclick = async () => {
+      const tag = n.human?.tag === b.dataset.tag ? null : b.dataset.tag;
+      await post("/api/news/tag", { url: n.url, tag, note: n.human?.note || "", symbol: n.symbol, title: n.titre }); loadNews();
     });
-    card.querySelector("[data-note]").onclick = () => {
-      if (card.querySelector("textarea")) return;
-      card.insertAdjacentHTML("beforeend", `<textarea rows="3" placeholder="Votre lecture de cet article…">${esc(n.human?.note || "")}</textarea><button class="btn" style="margin-top:6px">Enregistrer</button>`);
-      card.querySelector("button.btn").onclick = async () => {
-        await post("/api/news/tag", { url: n.url, tag: n.human?.tag || "important", note: card.querySelector("textarea").value, symbol: n.symbol, title: n.titre });
-        toast("Note transmise aux agents", "good"); loadNews();
-      };
-    };
   });
   setTimeout(() => S.fresh.clear(), 20000);
 }
-async function loadNotes() {
-  const d = await api(`/api/bars/${S.symbol}?n=2`).catch(() => ({ notes: [] }));
-  $("#notes-sym").textContent = S.symbol;
-  $("#notes").innerHTML = (d.notes || []).slice().reverse().map(n => `<div class="n"><div class="d">${esc(n.time.replace("T", " "))}</div>${esc(n.text)}</div>`).join("") ||
-    `<div class="empty">Aucune note sur ${S.symbol}.</div>`;
-}
-async function sendNote(wake) {
-  const text = $("#note-text").value.trim(); if (!text) return;
-  const r = await post("/api/notes", { symbol: S.symbol, text }); if (!r.ok) return toast("Note refusée", "bad");
-  $("#note-text").value = ""; loadNotes(); toast(`Note transmise aux agents sur ${S.symbol}`, "good");
-  if (wake) toast((await post(`/api/analyze/${S.symbol}`)).message, "info");
-}
-
-/* ------------------------------------------------------------------ contrôle */
-function renderControl(st) {
-  $("#sw-auto").classList.toggle("on", st.settings.autopilot);
-  $("#sw-kill").classList.toggle("on", st.kill);
-  $("#sw-prices").classList.toggle("on", !!st.settings.auto_prices);
-  $("#sw-notif").classList.toggle("on", notifOn());
-  $("#notif-txt").textContent = (notifOn() ? "Actives sur cet ordinateur. " : "Alerte à chaque achat en attente de veto, exécution et verdict GO. ") +
-    (st.notify_phone ? "Téléphone : configuré (ntfy / Telegram)." : "Téléphone : non configuré (GD_NTFY_TOPIC ou Telegram dans .env).");
-  document.querySelectorAll("[data-k]").forEach(i => { if (document.activeElement !== i) i.value = st.settings[i.dataset.k]; });
-  const used = st.calls_today, max = st.settings.max_calls_day;
-  $("#budget-box").innerHTML = `<div class="kpi"><div class="l">Appels IA aujourd'hui</div><div class="v">${used} / ${max}</div></div>
-    <div class="gauge"><i style="width:${Math.min(100, (used / Math.max(1, max)) * 100)}%"></i></div>
-    <div class="chart-meta">≈ ${Math.floor(st.budget_left / 4)} analyses restantes · 4 appels par analyse · gemini-flash-latest</div>
-    <div class="pos"><div>Analyse en cours</div><div>${st.current ? `<b>${st.current.symbol}</b> · ${esc(st.current.reason)}` : "—"}</div></div>
-    <div class="pos"><div>File d'attente</div><div>${st.queue.join(", ") || "—"}</div></div>
-    <div class="pos"><div>Analyse du soir</div><div>${st.last_full_run === st.server_time.slice(0, 10) ? "faite aujourd'hui" : "à " + st.settings.daily_at}</div></div>`;
-  const stale = st.stale.length ? `<div class="warnbox">Cours à mettre à jour : <b>${st.stale.join(", ")}</b>. Les fichiers data/bvc/ datent de plus de 4 jours : la loi « données » bloque tout achat.
-    Téléchargez l'historique sur casablanca-bourse.com (Market Data &gt; Cours &gt; Télécharger les données).</div>` : "";
-  $("#data-box").innerHTML = stale + `<div class="warnbox" style="margin-top:10px">Temps réel : actualités, raisonnement des agents, ordres et portefeuille arrivent en direct.
-    Les cours sont ceux de la <b>dernière séance</b> (pas de flux de cotation gratuit de la Bourse de Casablanca).</div>` +
-    st.market.filter(m => m.last).map(m => `<div class="pos"><div><b>${m.symbol}</b></div><div class="m">séance du ${m.date}</div></div>`).join("");
-}
-$("#sw-prices").onclick = async () => { await post("/api/settings", { auto_prices: !S.state.settings.auto_prices }); refresh(); };
-$("#sw-notif").onclick = async () => {
-  if (notifOn()) { localStorage.setItem("notif", "0"); return refresh(); }
-  if (!("Notification" in window)) return toast("Ce navigateur ne gère pas les notifications", "bad");
-  const p = await Notification.requestPermission();
-  localStorage.setItem("notif", p === "granted" ? "1" : "0");
-  toast(p === "granted" ? "Notifications activées" : "Notifications refusées par le navigateur", p === "granted" ? "good" : "bad"); refresh();
-};
-$("#sw-auto").onclick = async () => { await post("/api/settings", { autopilot: !S.state.settings.autopilot }); refresh(); };
-$("#sw-kill").onclick = async () => {
-  const on = !S.state.kill;
-  if (on && !confirm("Activer l'arrêt d'urgence ? Tous les ordres en attente seront annulés et aucun achat ne sera exécuté.")) return;
-  await post("/api/kill", { on }); refresh();
-};
-$("#btn-save").onclick = async () => {
-  const body = {}; document.querySelectorAll("[data-k]").forEach(i => body[i.dataset.k] = i.type === "number" ? Number(i.value) : i.value);
-  await post("/api/settings", body); toast("Réglages enregistrés", "good"); refresh();
-};
-$("#btn-analyze").onclick = async () => toast((await post(`/api/analyze/${S.symbol}`)).message, "info");
-$("#btn-news-refresh").onclick = async () => { await post("/api/news/refresh"); toast("Lecture des flux relancée", "info"); };
-$("#btn-note").onclick = () => sendNote(false);
-$("#btn-note-analyze").onclick = () => sendNote(true);
-
-/* ------------------------------------------------------------------ notifications de l'ordinateur */
-const notifOn = () => localStorage.getItem("notif") === "1" && "Notification" in window && Notification.permission === "granted";
-function notify(title, body) { if (notifOn() && document.visibilityState !== "visible") new Notification(title, { body: String(body || "").slice(0, 240) }); }
-const NAMES = {"AFM": "AFMA", "AFI": "Afric Industries", "GAZ": "Afriquia Gaz", "AGM": "AGMA", "AKT": "Akdital", "ADI": "Alliances", "ALM": "Aluminium du Maroc", "ARD": "Aradei Capital", "ATL": "AtlantaSanad", "ATW": "Attijariwafa Bank", "ATH": "Auto Hall", "NEJ": "Auto Nejma", "BAL": "Balima", "BOA": "Bank of Africa", "BCP": "BCP", "BCI": "BMCI", "CRS": "Cartier Saada", "CAP": "Cash Plus", "CDM": "CDM", "CFG": "CFG Bank", "CIH": "CIH", "CMA": "Ciments du Maroc", "CMG": "CMGP Group", "COL": "Colorado", "CSR": "Cosumar", "CTM": "CTM", "DRI": "Dari Couspate", "DLM": "Delattre Levivier Maroc", "DHO": "Delta Holding", "DIS": "Diac Salaf", "DYT": "Disty Technologies", "DWY": "Disway", "ADH": "Douja Prom Addoha", "NKL": "Ennakl", "EQD": "Eqdom", "FBR": "Fenie Brossette", "LHM": "Holcim Maroc", "HPS": "HPS", "IBC": "IB Maroc.com", "IMO": "Immorente Invest", "INV": "Involys", "IAM": "Maroc Telecom", "JET": "Jet Contractors", "NRJ": "Jet Energy", "LBV": "Label Vie", "LPH": "Laprophan", "LES": "Lesieur Cristal", "M2M": "M2M Group", "MOX": "Maghreb Oxygene", "MAB": "Maghrebail", "MNG": "Managem", "MLE": "Maroc Leasing", "MDP": "Med Paper", "MIC": "Microdata", "CMT": "Minière Touissit", "MUT": "Mutandis", "OUL": "Oulmès", "PRO": "Promopharm", "SRM": "Réalisations Mécaniques", "REB": "Rebab Company", "RDS": "Résidences Dar Saada", "RIS": "Risma", "S2M": "S.M Monétique", "SLF": "Salafin", "SAM": "Samir", "SAH": "Sanlam Maroc", "GTM": "SGTM", "SMI": "SMI", "SNP": "SNEP", "SBM": "Société des Boissons du Maroc", "MSA": "Marsa Maroc", "SID": "Sonasid", "SOT": "Sothema", "SNA": "Stokvis Nord Afrique", "STR": "Stroc Industrie", "T2S": "T2S Group Holding", "TQM": "Taqa Morocco", "TGC": "TGCC", "TMA": "TotalEnergies Marketing Maroc", "UMR": "Unimer", "VCN": "Vicenne", "WAA": "Wafa Assurance", "ZDJ": "Zellidja"};
-const nameOf = s => S.state?.market.find(m => m.symbol === s)?.name || NAMES[s] || "";
-
-/* ------------------------------------------------------------------ radar */
+$("#btn-news-refresh").onclick = async () => { await post("/api/news/refresh"); toast("Lecture des flux relancée (sans IA).", "info"); };
 S.radarFilter = "all";
 async function loadRadar() {
-  const d = await api("/api/radar"); S.radar = d;
-  $("#radar-meta").textContent = d.busy ? "radar en cours…" :
-    `${d.scanned || 0} valeurs au crible sur ${d.universe || 83} · ${d.candidates?.length || 0} candidat(s) · ${d.generated || "jamais lancé"}`;
-  const rows = (d.rows || []).filter(r => S.radarFilter === "all" ||
-    (S.radarFilter === "go" ? ["GO", "GO SMALLER"].includes(r.rules_only) : r.liquidity_ok && r.confirms));
+  let d = { rows: [] }; try { d = await api("/api/radar"); } catch { /* hors ligne */ }
+  $("#radar-meta").textContent = d.busy ? "radar en cours…" : `${d.scanned || 0} valeurs au crible · ${d.candidates?.length || 0} candidat(s) · ${d.generated || "jamais lancé"}`;
+  const rows = (d.rows || []).filter(r => S.radarFilter === "all" || (S.radarFilter === "go" ? ["GO", "GO SMALLER"].includes(r.rules_only) : r.liquidity_ok && r.confirms));
   $("#radar-grid").innerHTML = rows.map(r => `<div class="rcard ${["GO", "GO SMALLER"].includes(r.rules_only) ? "go" : ""}">
-    <div class="top"><b>${r.symbol}${r.in_watchlist ? " ★" : ""}</b><span class="${r.chg_20d >= 0 ? "up" : "down"}">${pct(r.chg_20d)}</span></div>
+    <div class="top"><span>${esc(r.symbol)}${r.in_watchlist ? " ★" : ""}</span><span class="${r.chg_20d >= 0 ? "up" : "down"}">${pct(r.chg_20d)}</span></div>
     <div class="n">${esc(r.name)}</div>
     <div class="row"><span>Cours</span><span>${fmt(r.last)}</span></div>
-    <div class="row"><span>vs MASI 60 j</span><span class="${r.excess_60d >= 0 ? "up" : "down"}">${pct(r.excess_60d)}</span></div>
-    <div class="row"><span>MAD / séance</span><span>${fmt(r.adv_mad, 0)}</span></div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
-      <span class="tag ${r.liquidity_ok ? "ok" : "warn"}">${r.liquidity_ok ? "liquide" : "peu liquide"}</span>
-      <span class="tag ${r.confirms ? "ok" : "warn"}">${r.confirms ? "confirme" : "ne confirme pas"}</span>
-      <span class="tag ${r.rules_only === "NO-GO" ? "nogo" : "go"}">règles : ${r.rules_only}</span>${r.stale ? '<span class="tag warn">cours anciens</span>' : ""}</div>
-    <button class="btn violet" data-wake="${r.symbol}" style="width:100%">Réveiller les agents</button></div>`).join("") ||
-    `<div class="empty">Aucune valeur. Lancez le radar, ou téléchargez des historiques (atlasdesk prices).</div>`;
-  $("#radar-grid").querySelectorAll("[data-wake]").forEach(b => b.onclick = async () => toast((await post(`/api/analyze/${b.dataset.wake}`)).message, "info"));
+    <div class="row"><span>contre MASI, 60 j</span><span class="${r.excess_60d >= 0 ? "up" : "down"}">${pct(r.excess_60d)}</span></div>
+    <div class="row"><span>MAD par séance</span><span>${fmt(r.adv_mad, 0)}</span></div>
+    <div class="chips"><span class="tag">${r.liquidity_ok ? "liquide" : "peu liquide"}</span><span class="tag">${r.confirms ? "confirme" : "ne confirme pas"}</span>
+      <span class="tag">règles : ${esc(r.rules_only)}</span>${r.stale ? `<span class="tag">cours anciens</span>` : ""}</div></div>`).join("") ||
+    `<p class="empty">Aucune valeur. Lance le radar, ou télécharge des historiques (atlasdesk prices).</p>`;
   if (d.busy) setTimeout(loadRadar, 4000);
 }
-document.querySelectorAll("[data-rf]").forEach(c => c.onclick = () => {
-  S.radarFilter = c.dataset.rf; document.querySelectorAll("[data-rf]").forEach(x => x.classList.toggle("on", x === c)); loadRadar();
-});
+$$("[data-rf]").forEach(c => c.onclick = () => { S.radarFilter = c.dataset.rf; $$("[data-rf]").forEach(x => x.setAttribute("aria-pressed", String(x === c))); $$("[data-rf]").forEach(x => x.classList.toggle("on", x === c)); loadRadar(); });
 $("#btn-radar").onclick = async () => { toast((await post("/api/radar/refresh")).message, "info"); setTimeout(loadRadar, 1500); };
 
 /* ------------------------------------------------------------------ preuve */
 async function loadProof(refresh = 0) {
+  if (!window.Plotly) return setTimeout(() => loadProof(refresh), 200);
   $("#proof-verdict").textContent = "Calcul…";
-  const d = await api(`/api/proof?refresh=${refresh}`);
+  let d; try { d = await api(`/api/proof?refresh=${refresh}`); } catch { $("#proof-verdict").textContent = "Preuve indisponible."; return; }
   $("#proof-meta").textContent = `rejeux au ${d.generated}`;
   $("#proof-verdict").innerHTML = d.verdict.map(esc).join("<br>");
   const P = v => v == null ? "—" : (v >= 0 ? "+" : "") + fmt(v * 100, 2) + " %";
-  const paired = d.paired;
-  $("#paired").textContent = paired?.cases ? paired.cases + " cas communs · " + Object.entries(paired.engines).map(([k,v]) => k + " : " + v.calls + " appels, " + v.divergences + " écarts d’achat · " + fmt(v.tokens, 0) + " tokens · " + fmt(v.seconds) + " s/cas · rendement net " + pct(v.portfolio?.net) + " · baisse maximale " + pct(v.portfolio?.drawdown)).join(" · ") : "Comparaison appariée en attente de rejeux communs aux trois moteurs.";
-  if (d.shadow?.cases) $("#paired").textContent += " Filtre historique : " + (d.shadow.routes["comité"] || 0) +
-    " comités sur " + d.shadow.cases + " cas, " + d.shadow.skipped_buys + " anciens achats écartés. Appels projetés : " +
-    d.shadow.projected_calls + " contre " + d.shadow.reference_calls + " enregistrés.";
-  if (d.forward_modes?.cases) $("#paired").textContent += " Suivi quotidien : " + d.forward_modes.paired + " comparaisons complètes, " +
-    d.forward_modes.different + " écarts d’achat sur " + d.forward_modes.cases + " observations. " + Object.entries(d.forward_modes.routes || {}).map(([route,n]) => route + " : " + n).join(" · ");
+  const pr = d.paired;
+  let txt = pr?.cases ? pr.cases + " cas communs · " + Object.entries(pr.engines).map(([k, v]) => `${k} : ${v.calls} appels, ${v.divergences} écarts d’achat, rendement net ${pct(v.portfolio?.net)}, baisse maximale ${pct(v.portfolio?.drawdown)}`).join(" · ")
+    : "Comparaison appariée en attente de rejeux communs aux trois moteurs.";
+  if (d.shadow?.cases) txt += ` Filtre historique : ${d.shadow.routes["comité"] || 0} comités sur ${d.shadow.cases} cas, appels projetés ${d.shadow.projected_calls} contre ${d.shadow.reference_calls}.`;
+  $("#paired").textContent = txt;
   const E = d.engines;
-  const card = e => `<div class="eng"><div class="l">${esc(e.label)}</div>
-    <div class="big ${(e.go_excess ?? 0) >= 0 ? "up" : "down"}">${P(e.go_excess)}</div>
-    <div class="chart-meta">surperformance moyenne contre le MASI après un GO (t ${e.go_excess_t == null ? "—" : fmt(e.go_excess_t)})</div>
-    <div class="row"><span>Analyses</span><span>${e.analyses ?? 0}</span></div>
-    <div class="row"><span>GO</span><span>${e.go ?? 0} (${P(e.go_rate).replace("+", "")})</span></div>
-    <div class="row"><span>Rendement après GO</span><span>${P(e.go_fwd)}</span></div>
-    <div class="row"><span>Rendement après NO-GO</span><span>${P(e.nogo_fwd)}</span></div>
+  const card = e => `<div class="eng"><div class="l">${esc(e.label)}</div><div class="big ${(e.go_excess ?? 0) >= 0 ? "up" : "down"}">${P(e.go_excess)}</div>
+    <p class="h-note">surperformance moyenne contre le MASI après un achat (t ${e.go_excess_t == null ? "—" : fmt(e.go_excess_t)})</p>
+    <div class="row"><span>Analyses</span><span>${e.analyses ?? 0}</span></div><div class="row"><span>Achats (GO)</span><span>${e.go ?? 0}</span></div>
+    <div class="row"><span>Rendement après GO</span><span>${P(e.go_fwd)}</span></div><div class="row"><span>Rendement après NO-GO</span><span>${P(e.nogo_fwd)}</span></div>
     <div class="row"><span>Objectif 1 avant stop</span><span>${e.resolved ? P(e.hit_rate).replace("+", "") + " (" + e.resolved + ")" : "—"}</span></div></div>`;
   $("#proof-engines").innerHTML = card(E.agents) + card(E.baseline) + Object.values(d.agents_by_version || {}).map(card).join("") +
-    `<div class="eng"><div class="l">Acheter le MASI</div><div class="big">${P(d.masi_fwd)}</div>
-     <div class="chart-meta">rendement moyen du MASI sur 20 séances, toutes dates</div>
-     <div class="row"><span>Référence</span><span>0 de surperformance</span></div></div>`;
-  const lay = (extra = {}) => ({ paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: "#9aa7c0", size: 11 },
-    margin: { l: 10, r: 10, t: 10, b: 36 }, ...extra });
-  const blocks = [["Agents", E.agents.blocks, "rgba(155,123,255,.8)"], ["Règles seules", E.baseline.blocks, "rgba(45,226,197,.7)"]];
-  Plotly.react("plot-blocks", blocks.map(([name, b, color]) => {
+    `<div class="eng"><div class="l">Acheter le MASI</div><div class="big">${P(d.masi_fwd)}</div><p class="h-note">rendement moyen du MASI sur 20 séances, toutes dates</p></div>`;
+  const lay = extra => ({ paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: "#b3b6cf", size: 11 }, margin: { l: 10, r: 10, t: 10, b: 40 }, ...extra });
+  Plotly.react("plot-blocks", [["Agents", E.agents.blocks, "rgba(123,109,255,.85)"], ["Règles seules", E.baseline.blocks, "rgba(242,179,61,.8)"]].map(([name, b, color]) => {
     const top = (b || []).slice(0, 8);
-    return { type: "bar", orientation: "h", name, y: top.map(x => x.rule.replace(/^(règle|loi):/, "")), x: top.map(x => x.share * 100),
-      marker: { color }, hovertemplate: "%{y} : %{x:.0f} % des analyses<extra>" + name + "</extra>" };
-  }), lay({ barmode: "group", yaxis: { automargin: true }, legend: { orientation: "h", y: 1.12 },
-    xaxis: { title: { text: "% des analyses bloquées ou réduites" }, gridcolor: "rgba(120,160,255,.07)" } }), { displayModeBar: false, responsive: true });
+    return { type: "bar", orientation: "h", name, y: top.map(x => x.rule.replace(/^(règle|loi):/, "")), x: top.map(x => x.share * 100), marker: { color }, hovertemplate: "%{y} : %{x:.0f} %<extra>" + name + "</extra>" };
+  }), lay({ barmode: "group", yaxis: { automargin: true }, legend: { orientation: "h", y: 1.12 }, xaxis: { title: { text: "% des analyses" }, gridcolor: "rgba(176,184,255,.07)" } }), { displayModeBar: false, responsive: true });
   const f = d.forward || {};
-  $("#proof-forward").innerHTML = `Suivi réel dans le futur (journal.csv) : <b>${f.calls || 0}</b> GO ${f.since ? "depuis le " + f.since : ""} · résolus ${f.resolved || 0}` +
-    (f.resolved ? ` · objectif 1 avant stop ${fmt(f.hit_rate * 100, 0)} % pour ${fmt(f.mean_p * 100, 0)} % annoncé · Brier ${fmt(f.brier, 3)}`
-                : " · il faut 20 à 30 décisions résolues avant de conclure.");
-  const cal = (c, name, color) => { const pts = (c || []).filter(x => x.n);
-    return { type: "scatter", mode: "markers+lines", name, x: pts.map(x => x.predicted), y: pts.map(x => x.observed), text: pts.map(x => "n=" + x.n),
-      marker: { size: pts.map(x => 8 + x.n * 2), color }, line: { color } }; };
-  Plotly.react("plot-calib", [{ type: "scatter", mode: "lines", x: [0, 1], y: [0, 1], name: "calibration parfaite", line: { color: "#5d606b", dash: "dot" } },
-    cal(E.agents.calibration, "Agents (rejeu)", "#9b7bff"), cal(E.baseline.calibration, "Règles seules (rejeu)", "#2de2c5"), cal(f.calibration, "Suivi réel", "#ffb547")],
-    lay({ legend: { orientation: "h", y: 1.12 }, xaxis: { range: [0, 1], title: { text: "probabilité annoncée" }, gridcolor: "rgba(120,160,255,.07)" },
-          yaxis: { range: [0, 1], title: { text: "réussite observée" }, gridcolor: "rgba(120,160,255,.07)" } }), { displayModeBar: false, responsive: true });
+  $("#proof-forward").textContent = `Suivi réel dans le futur : ${f.calls || 0} décisions ${f.since ? "depuis le " + f.since : ""} · résolues ${f.resolved || 0}` +
+    (f.resolved ? ` · objectif 1 avant stop ${fmt(f.hit_rate * 100, 0)} % pour ${fmt(f.mean_p * 100, 0)} % annoncé · Brier ${fmt(f.brier, 3)}` : " · il faut 20 à 30 décisions résolues avant de conclure.");
+  const cal = (c, name, color) => { const pts = (c || []).filter(x => x.n); return { type: "scatter", mode: "markers+lines", name, x: pts.map(x => x.predicted), y: pts.map(x => x.observed), marker: { size: pts.map(x => 8 + x.n * 2), color }, line: { color } }; };
+  Plotly.react("plot-calib", [{ type: "scatter", mode: "lines", x: [0, 1], y: [0, 1], name: "calibration parfaite", line: { color: "#5d6080", dash: "dot" } },
+    cal(E.agents.calibration, "Agents (rejeu)", "#7b6dff"), cal(E.baseline.calibration, "Règles seules (rejeu)", "#f2b33d"), cal(f.calibration, "Suivi réel", "#5ad6a6")],
+    lay({ legend: { orientation: "h", y: 1.12 }, xaxis: { range: [0, 1], title: { text: "probabilité annoncée" }, gridcolor: "rgba(176,184,255,.07)" }, yaxis: { range: [0, 1], title: { text: "réussite observée" }, gridcolor: "rgba(176,184,255,.07)" } }),
+    { displayModeBar: false, responsive: true });
 }
 $("#btn-proof").onclick = () => loadProof(1);
 
-/* ------------------------------------------------------------------ démarrage */
-setInterval(() => { $("#clock").textContent = new Date().toLocaleTimeString("fr-FR"); }, 1000);
-(async function init() {
-  buildOrganism(); requestAnimationFrame(animateOrganism);
-  new ResizeObserver(() => { const c = $("#chart"); if (c.data) Plotly.Plots.resize(c); }).observe($(".chartwrap"));
-  addEventListener("resize", () => { buildOrganism(); });
-  route();
-  await refresh();
-  if (!S.state?.market?.find(m => m.symbol === S.symbol && m.last)) S.symbol = S.state?.market?.find(m => m.last)?.symbol || "MUT";
-  selectSymbol(S.symbol);
-  (await api("/api/events?since=0")).slice(-80).forEach(e => onEvent(e, false));
-  connect();
-  if (S.state?.current) window.THEATRE?.open(S.state.current.symbol, nameOf(S.state.current.symbol), S.state.current.reason);
-  setInterval(refresh, 4000);
-  setInterval(() => { if (S.state?.pending.length) { const el = Math.floor((Date.now() - S.fetchedAt) / 1000); renderPending(S.state.pending.map(p => ({ ...p, seconds_left: Math.max(0, p.seconds_left - el) }))); } }, 1000);
-})();
-
-/* ------------------------------------------------------------------ revoir la dernière réflexion (sans appel à l'IA) */
-async function replayLast() {
-  const evs = await api("/api/events?since=0");
-  let start = -1;
-  for (let i = evs.length - 1; i >= 0; i--) if (evs[i].kind === "analysis_start" && evs[i].symbol === S.symbol && evs.slice(i).some(e => e.kind === "verdict" && e.symbol === evs[i].symbol)) { start = i; break; }
-  if (start < 0) return toast("Aucune réflexion complète enregistrée pour l'instant", "info");
-  const seq = [], sym = evs[start].symbol;
-  for (const e of evs.slice(start)) { if (["analysis_start", "agent", "verdict"].includes(e.kind) && e.symbol === sym) seq.push(e); if (e.kind === "verdict" && e.symbol === sym) break; }
-  window.THEATRE.open(sym, nameOf(sym), "rejeu de la réflexion du " + seq[0].t.replace("T", " ").slice(0, 16));
-  let delay = 1400;
-  for (const e of seq.slice(1)) {
-    setTimeout(() => e.kind === "agent" ? window.THEATRE.step(e.agent, e.status, e.text) : window.THEATRE.verdict(e.final, [...(e.reasons || []), ...(e.laws || []).slice(0, 2)]), delay);
-    delay += e.kind === "agent" && ["Neon", "Hydrogen", "Argon"].includes(e.agent) ? 5200 : 1200;
-  }
+/* ------------------------------------------------------------------ pilotage */
+const notifOn = () => localStorage.getItem("notif") === "1" && "Notification" in window && Notification.permission === "granted";
+function notify(title, body) { if (notifOn() && document.visibilityState !== "visible") new Notification(title, { body: String(body || "").slice(0, 240) }); }
+function renderPilot(st) {
+  const sw = (id, on) => $(id).setAttribute("aria-checked", String(!!on));
+  sw("#sw-auto", st.settings.autopilot); sw("#sw-kill", st.kill); sw("#sw-prices", st.settings.auto_prices); sw("#sw-notif", notifOn());
+  $("#notif-txt").textContent = (notifOn() ? "Actives sur cet ordinateur. " : "Alerte à chaque achat en attente de veto, exécution et verdict d’achat. ") +
+    (st.notify_phone ? "Téléphone : configuré." : "Téléphone : non configuré (voir .env.example).");
+  $$("[data-k]").forEach(i => { if (document.activeElement !== i) i.value = st.settings[i.dataset.k]; });
+  const used = st.calls_today, max = st.settings.max_calls_day;
+  $("#budget-box").innerHTML = `<div class="kpi-l">Tentatives Gemini aujourd’hui</div><div class="kpi-v">${used} / ${max}</div>
+    <div class="gauge" role="img" aria-label="${used} sur ${max}"><i style="width:${Math.min(100, (used / Math.max(1, max)) * 100)}%"></i></div>
+    <div class="line"><span>Analyse en cours</span><span>${st.current ? `${esc(st.current.symbol)} · ${esc(st.current.reason)}` : "—"}</span></div>
+    <div class="line"><span>File d’attente</span><span>${esc(st.queue.join(", ") || "—")}</span></div>
+    <div class="line"><span>Analyse du soir</span><span>${st.last_full_run === st.server_time.slice(0, 10) ? "faite aujourd’hui" : "à " + esc(st.settings.daily_at)}</span></div>`;
+  $("#data-box").innerHTML = (st.stale.length ? `<div class="warnbox">Cours à mettre à jour : <b>${esc(st.stale.join(", "))}</b>. Au-delà de ${MAX_AGE} jours, la loi « données » bloque tout achat.</div>` : "") +
+    `<div class="warnbox">Actualités, raisonnement des agents, ordres et portefeuille arrivent en direct. Les cours sont ceux de la <b>dernière séance publiée</b>.</div>` +
+    st.market.filter(m => m.last).map(m => `<div class="line"><span>${esc(m.symbol)}</span><span>séance du ${esc(shortDate(m.date))}</span></div>`).join("");
 }
-document.getElementById("btn-replay").onclick = replayLast;
+$("#sw-prices").onclick = async () => { await post("/api/settings", { auto_prices: !S.state.settings.auto_prices }); refresh(); };
+$("#sw-auto").onclick = async () => { await post("/api/settings", { autopilot: !S.state.settings.autopilot }); refresh(); };
+$("#sw-kill").onclick = async () => {
+  const on = !S.state.kill;
+  if (on && !confirm("Activer l’arrêt d’urgence ? Tous les ordres en attente seront annulés et aucun achat simulé ne sera exécuté.")) return;
+  await post("/api/kill", { on }); refresh();
+};
+$("#sw-notif").onclick = async () => {
+  if (notifOn()) { localStorage.setItem("notif", "0"); return refresh(); }
+  if (!("Notification" in window)) return toast("Ce navigateur ne gère pas les notifications.", "bad");
+  const p = await Notification.requestPermission();
+  localStorage.setItem("notif", p === "granted" ? "1" : "0"); toast(p === "granted" ? "Notifications activées." : "Notifications refusées par le navigateur.", p === "granted" ? "good" : "bad"); refresh();
+};
+$("#settings-form").onsubmit = async e => {
+  e.preventDefault();
+  const body = {}; $$("[data-k]").forEach(i => body[i.dataset.k] = i.type === "number" ? Number(i.value) : i.value);
+  await post("/api/settings", body); toast("Réglages enregistrés.", "good"); refresh();
+};
+
+/* ------------------------------------------------------------------ démarrage */
+(async function init() {
+  if (location.hash.startsWith("#dossier/")) setSymbol(location.hash.split("/")[1], false);
+  route();                       // la page s'affiche tout de suite ; les données arrivent ensuite
+  await refresh();
+  if (!S.state?.market?.find(m => m.symbol === S.symbol && m.last)) setSymbol(S.state?.market?.find(m => m.last)?.symbol || "MUT", false);
+  await loadDecisions();
+  S.page = null; route();
+  try { (await api("/api/events?since=0")).slice(-120).forEach(e => onEvent(e, false)); } catch { /* hors ligne */ }
+  connect();
+  setInterval(refresh, 5000);
+  setInterval(() => { if (S.state?.pending.length) { const el = Math.floor((Date.now() - S.fetchedAt) / 1000); renderPending(S.state.pending.map(p => ({ ...p, seconds_left: Math.max(0, p.seconds_left - el) }))); } }, 1000);
+  setInterval(() => loadDecisions().then(() => S.page === "aujourdhui" && renderToday()), 60000);
+})();

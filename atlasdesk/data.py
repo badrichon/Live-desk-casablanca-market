@@ -78,13 +78,18 @@ def metrics(bars):
     }
 
 
+def confirm_thresholds():
+    """Seuils de confirmation par le marché (partagés avec l'explication affichée dans le Live Desk)."""
+    import os
+    return {"rel_volume": float(os.environ.get("GD_CONFIRM_REL_VOLUME", 1.0)), "updown": float(os.environ.get("GD_CONFIRM_UPDOWN", 1.0))}
+
+
 def confirmation(bars):
     """Le marché marocain a-t-il commencé à intégrer l'information ? (règle de l'utilisateur : ne jamais acheter sur
     une seule information fondamentale si le volume et la tendance ne le montrent pas).
     - tendance : clôture > MM50 et MM20 >= MM50 ;
     - volume relatif : montant échangé moyen sur 5 séances / 20 séances >= GD_CONFIRM_REL_VOLUME (1,0) ;
     - accumulation : sur 20 séances, montant échangé les jours de hausse / jours de baisse >= GD_CONFIRM_UPDOWN (1,0)."""
-    import os
     if len(bars) < 51:
         return {"confirm_trend": False, "confirm_volume": False, "market_confirms": False}
     closes = [b[4] for b in bars]
@@ -96,7 +101,8 @@ def confirmation(bars):
     up = sum(v for v, a, b in zip(val[-20:], closes[-21:-1], closes[-20:]) if b > a)
     down = sum(v for v, a, b in zip(val[-20:], closes[-21:-1], closes[-20:]) if b < a)
     updown = up / down if down > 0 else (float("inf") if up > 0 else 0.0)
-    vol_ok = rel >= float(os.environ.get("GD_CONFIRM_REL_VOLUME", 1.0)) and updown >= float(os.environ.get("GD_CONFIRM_UPDOWN", 1.0))
+    th = confirm_thresholds()
+    vol_ok = rel >= th["rel_volume"] and updown >= th["updown"]
     return {"confirm_trend": trend, "confirm_volume": vol_ok, "rel_volume_5_20": rel, "updown_value_20d": updown,
             "market_confirms": trend and vol_ok}
 

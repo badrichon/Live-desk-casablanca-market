@@ -127,6 +127,14 @@ class Engine:
         with self.lock:
             return [e for e in self.events if e["id"] > last_id]
 
+    @staticmethod
+    def _verdict(r):
+        """Verdict compact de la watchlist. Une panne n'est jamais affichée comme un NO-GO."""
+        from . import explain
+        sm = explain.summary(r)
+        return {"final": sm["final"], "state": sm["state"], "label": sm["label"], "cause": sm["cause"],
+                "generated": r.get("generated"), "decision": (r.get("judge") or {}).get("decision"), "session": (r.get("metrics") or {}).get("date")}
+
     def _load_verdicts(self):
         out = {}
         for s in bvc.WATCHLIST:
@@ -134,7 +142,7 @@ class Engine:
             if p.exists():
                 try:
                     r = json.loads(p.read_text(encoding="utf-8"))
-                    out[s] = {"final": "INDISPONIBLE" if r.get("judge_engine") == "échec" else r.get("final"), "generated": r.get("generated"), "decision": (r.get("judge") or {}).get("decision")}
+                    out[s] = self._verdict(r)
                 except json.JSONDecodeError:
                     pass
         return out
@@ -201,7 +209,7 @@ class Engine:
                 self.state["calls"][d] = self.calls_today() + n
                 self.state["last_analysis"][s] = datetime.now().isoformat(timespec="seconds")
                 self._write("state.json", self.state)
-                self.verdicts[s] = {"final": r["final"], "generated": r["generated"], "decision": (r["judge"] or {}).get("decision")}
+                self.verdicts[s] = self._verdict(r)
             self.emit("verdict", symbol=s, final=r["final"], calls=n, report=path.name,
                       reasons=[str(x) for x in ((r["judge"] or {}).get("reasons") or r["rules"]["reasons"])[:4]],
                       laws=[f"{x['name']} : {x['detail']}" for x in (r.get("laws") or {}).get("results", []) if x["status"] != "pass"][:5])

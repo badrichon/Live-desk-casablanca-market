@@ -29,4 +29,16 @@ jobs:
       - name: Tests
         run: python -m pytest -q tests
       - name: Live Desk (démarrage à blanc)
-        run: python -c "from fastapi.testclient import TestClient; import live_server as s; c = TestClient(s.app); r = c.get('/'); assert r.status_code == 200 and 'ATLAS DESK' in r.text; print('ok')"
+        shell: python
+        run: |
+          import sys
+          from pathlib import Path
+          from fastapi.testclient import TestClient
+
+          sys.path.insert(0, str(Path.cwd()))
+          from live_server import app
+
+          with TestClient(app, base_url="http://localhost") as client:
+              response = client.get("/")
+              assert response.status_code == 200, response.status_code
+              assert "<title>atlas desk</title>" in response.text.casefold(), "Page Atlas Desk introuvable"

@@ -3,11 +3,23 @@
   "configurations": [
     {
       "name": "live-desk",
-      "runtimeExecutable": ".venv\\Scripts\\python.exe",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
       "runtimeArgs": [
         "live_server.py"
       ],
       "port": 8600
+    },
+    {
+      "name": "atlas-design",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "live_server.py"
+      ],
+      "env": {
+        "GD_LIVE_PORT": "8610",
+        "GD_LIVE_NO_THREADS": "1"
+      },
+      "port": 8610
     }
   ]
 }
